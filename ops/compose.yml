@@ -1,0 +1,34 @@
+# Serein dev stack. T0.3 spike: API + TLS proxy only.
+# T0.2 extends this file with Postgres, Mailpit, etc. (profile "dev").
+name: serein
+
+services:
+  api:
+    profiles: ["dev"]
+    build:
+      context: ../backend
+      dockerfile: Dockerfile.dev   # prebuilt binary; see ops/dev-up.ps1
+    environment:
+      SEREIN_ADDR: ":8080"
+    expose:
+      - "8080"            # reachable only inside the compose network
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  caddy:
+    profiles: ["dev"]
+    image: caddy:2        # T3.8 pins by digest
+    depends_on: ["api"]
+    ports:
+      - "127.0.0.1:8443:8443"   # loopback only: NOT reachable from the LAN
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./tls:/certs:ro
+    tmpfs:
+      - /data
+      - /config
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
