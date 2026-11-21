@@ -3,6 +3,19 @@
 # Usage (from the repo root):  powershell -ExecutionPolicy Bypass -File .\ops\dev-up.ps1
 $ErrorActionPreference = "Stop"
 
+# 0. Environment configuration (.env)
+$envFile = Join-Path $PSScriptRoot "..\.env"
+$envExample = Join-Path $PSScriptRoot "..\.env.example"
+if (-not (Test-Path $envFile)) {
+    Write-Host ".env missing: creating from .env.example with generated password..."
+    $bytes = New-Object byte[] 32
+    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    $pw = [System.BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+    $content = Get-Content -Raw -Path $envExample
+    $content = $content -replace 'POSTGRES_PASSWORD=.*', "POSTGRES_PASSWORD=$pw"
+    Set-Content -Path $envFile -Value $content -Encoding utf8
+}
+
 # 1. Dev TLS certificate (created once with mkcert; the files are git-ignored)
 $tls = Join-Path $PSScriptRoot "tls"
 New-Item -ItemType Directory -Force -Path $tls | Out-Null

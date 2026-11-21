@@ -1,5 +1,4 @@
-# Serein dev stack. T0.3 spike: API + TLS proxy only.
-# T0.2 extends this file with Postgres, Mailpit, etc. (profile "dev").
+# Serein dev stack.
 name: serein
 
 services:
@@ -32,3 +31,50 @@ services:
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
+
+  postgres:
+    profiles: ["dev"]
+    image: postgres:18
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-serein_owner}
+      POSTGRES_DB: ${POSTGRES_DB:-serein}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    security_opt:
+      - "no-new-privileges:true"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-serein_owner} -d ${POSTGRES_DB:-serein}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  mailpit:
+    profiles: ["dev"]
+    image: axllent/mailpit
+    ports:
+      - "127.0.0.1:8025:8025"
+    security_opt:
+      - "no-new-privileges:true"
+    restart: unless-stopped
+
+  migrate:
+    profiles: ["tools"]
+    image: migrate/migrate:v4.18.2
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ../backend/migrations:/migrations:ro
+    entrypoint: ["migrate"]
+    command:
+      - -path=/migrations
+      - -database
+      - postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+      - up
+
+volumes:
+  postgres_data:
