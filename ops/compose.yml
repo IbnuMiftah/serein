@@ -1,4 +1,4 @@
-# Serein dev stack.
+# Serein dev stack. Variables come from ops/.env (created by ops/dev-up.ps1).
 name: serein
 
 services:
@@ -38,9 +38,11 @@ services:
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-serein_owner}
       POSTGRES_DB: ${POSTGRES_DB:-serein}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in ops/.env (run ops/dev-up.ps1)}
+      SEREIN_APP_PASSWORD: ${SEREIN_APP_PASSWORD:?set it in ops/.env (run ops/dev-up.ps1)}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql
+      - ./db/init:/docker-entrypoint-initdb.d:ro   # runs ONCE, when the data volume is first created
     ports:
       - "127.0.0.1:5432:5432"
     security_opt:
@@ -54,7 +56,7 @@ services:
 
   mailpit:
     profiles: ["dev"]
-    image: axllent/mailpit
+    image: axllent/mailpit    # dev-only, loopback-only; T3.8 pins a version
     ports:
       - "127.0.0.1:8025:8025"
     security_opt:
@@ -75,6 +77,23 @@ services:
       - -database
       - postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
       - up
+
+  # Database tests: creates and drops its own database "serein_test"; never touches "serein".
+  dbtest:
+    profiles: ["tools"]
+    image: postgres:18
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-serein_owner}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set it in ops/.env (run ops/dev-up.ps1)}
+    volumes:
+      - ../backend/migrations:/migrations:ro
+    entrypoint: ["bash", "/migrations/tests/run-all.sh"]
+    security_opt:
+      - "no-new-privileges:true"
 
 volumes:
   postgres_data:

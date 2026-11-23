@@ -24,7 +24,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: backend/go.mod
-          cache-dependency-path: backend/go.sum
+          cache: false   # no go.sum yet (no dependencies); turn caching on once backend/go.sum exists
 
       - name: Go build
         run: go build ./...
@@ -32,8 +32,8 @@ jobs:
       - name: Go vet
         run: go vet ./...
 
-      - name: Go test
-        run: go test -v ./...
+      - name: Go test (with the race detector; it needs a C compiler, which Linux runners have)
+        run: go test -race -count=1 ./...
 
   android:
     name: Android (Compose)
@@ -61,6 +61,9 @@ jobs:
   secrets:
     name: Secrets scan (Gitleaks)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read   # the action lists a pull request's commits
     steps:
       - name: Checkout code
         uses: actions/checkout@v4

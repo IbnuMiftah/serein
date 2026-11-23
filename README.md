@@ -6,7 +6,7 @@ Serein is a security-focused task manager: a native **Kotlin / Jetpack Compose (
 
 - **Android Client (`android/`):** Jetpack Compose, Material 3, clean architecture (Compose UI → ViewModel → Repository → OkHttp/Retrofit).
 - **Backend API (`backend/`):** Go with standard library routing, pgx for PostgreSQL, structured slog JSON logging, standard `{code, message, correlation_id}` error envelopes.
-- **TLS Reverse Proxy (`ops/`):** Caddy terminates TLS for local development with `mkcert` certificates (`https://localhost:8443`). No cleartext traffic permitted.
+- **TLS Reverse Proxy (`ops/`):** Caddy terminates TLS for local development with `mkcert` certificates (`https://localhost:8443`). HTTPS only (the Android app will refuse cleartext once T0.3 part B is applied).
 - **Auxiliary Services (`ops/`):** PostgreSQL 18 and Mailpit (local SMTP catcher for verification and notifications).
 
 ## Quick Start (Dev Stack)
@@ -18,7 +18,7 @@ powershell -ExecutionPolicy Bypass -File .\ops\dev-up.ps1
 ```
 
 This script:
-1. Generates `.env` from `.env.example` with a strong cryptographic password (if not already present).
+1. Creates `ops/.env` from `ops/.env.example` and fills the database passwords with cryptographically random values (if not already present). Never commit `ops/.env`.
 2. Generates local development TLS certificates in `ops/tls/` via `mkcert` (if not already present).
 3. Builds the Go backend binary for Linux.
 4. Starts `api`, `caddy`, `postgres`, and `mailpit` services under the `dev` profile.
@@ -56,3 +56,15 @@ All project documentation lives in the `docs/` directory:
 - [`docs/PRODUCT.md`](docs/PRODUCT.md): Product scope, principles, and audience.
 - [`backend/openapi.yaml`](backend/openapi.yaml): API contract.
 
+## Database
+
+Roles: `serein_owner` owns the schema and runs migrations; the API will connect as the least-privilege `serein_app` (created on first start from `SEREIN_APP_PASSWORD`). Details: [`backend/migrations/README.md`](backend/migrations/README.md).
+
+```powershell
+# apply migrations
+docker compose -f ops/compose.yml --env-file ops/.env --profile tools run --rm migrate
+# run the database tests (fresh test DB, 68 checks, concurrency, full rollback)
+docker compose -f ops/compose.yml --env-file ops/.env --profile tools run --rm dbtest
+# reset the database (deletes all data; the init script then runs again)
+docker compose -f ops/compose.yml --env-file ops/.env --profile dev down -v
+```

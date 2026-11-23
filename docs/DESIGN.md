@@ -53,9 +53,11 @@ colors:
   dark-success: "#7fd4a2"
   dark-success-container: "#17402b"
   dark-on-success-container: "#c9f0da"
+  dark-on-success: "#00391d"
   dark-warning: "#f0c36a"
   dark-warning-container: "#4a3410"
   dark-on-warning-container: "#f8e2b0"
+  dark-on-warning: "#452b00"
 typography:
   headline-large:
     fontFamily: "system sans (FontFamily.Default)"
@@ -265,6 +267,8 @@ All pairs below were contrast-checked (text roles ≥ 4.5:1). `tertiary*` intent
 - Set `surfaceTint` to `Color.Transparent` (the kit forbids tinted elevation); elevation comes from the neutral soft shadow plus the container steps above.
 - **Dynamic Color (Material You) is OFF.** One accent is the brand; screenshots and the report stay consistent across devices. (Decision recorded in *Kit provenance*.)
 - Never encode meaning in colour alone: errors/status always carry an icon and text.
+
+> Added after T0.4 review: text on the dark success/warning fills is `#00391d` (7.39:1 on `#7fd4a2`) and `#452b00` (7.96:1 on `#f0c36a`). In light theme, text on success/warning fills is white (6.14:1 and 6.33:1).
 
 ## Typography
 

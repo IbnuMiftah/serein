@@ -58,6 +58,14 @@ Each stays in the report as documented design / future work, with its matrix row
 
 **Never cut:** audit chain, tokens/rotation, RBAC + SoD, MFA, lockout/rate limit, tested restore, CI scans.
 
+### Status check: Saturday Nov 21 (Checkpoint 0 day; 13 days to the Dec 4 freeze)
+
+| Done | Remaining for CP0 |
+|---|---|
+| T0.1 environment · T0.2 scaffold (reviewed) · T0.3 part A (phone over HTTPS) · T0.4 theme (code reviewed) · T0.5 API contract · T1.1 database (68 checks, concurrency, rollback) | T0.3 part B (app trusts dev CA, blocks cleartext) · T1.2 crypto/config (Claude) · T1.3 audit core in Go (Claude) · T0.4 screenshots (you) · **run the dev stack and confirm all four services are healthy (you)** |
+
+CP0 is **not fully met today**, but the gap is small, and the critical path (T1.2 → T1.3 → T1.5 → T1.7 → T1.8) is on my side and unblocked. Phase 1 (Nov 22–25) is the tight one: if it slips a day, trim Android UI first, never the security controls.
+
 ## Architecture decisions
 
 1. **Contract-first.** `openapi.yaml` is written before API or app code (T0.5), so backend and Android tasks can run in parallel.
@@ -91,7 +99,7 @@ Phase 3 builds on the audit chain (T1.3) and RBAC (T2.1): viewer, alerts, loggin
 
 ## Phase 0: Foundation (Nov 19–21)
 
-### T0.1 — Windows dev environment · Owner: **U** · Size: S
+### T0.1 — Windows dev environment · Owner: **U** · Size: S · ✅ done 2026-11-19
 **Description:** Install the toolchain. Everything later assumes it.
 **Acceptance criteria**
 - [ ] Git, Go (latest stable), Android Studio (with SDK + platform-tools), Docker Desktop (WSL2 backend), and `mkcert` installed
@@ -100,7 +108,7 @@ Phase 3 builds on the audit chain (T1.3) and RBAC (T2.1): viewer, alerts, loggin
 **Verification:** `go version`, `docker run hello-world`, `adb devices`, `mkcert -version` all succeed. Paste the outputs to me.
 **Dependencies:** none · **Reqs:** — (enabler)
 
-### T0.2 — Repo scaffold, CI skeleton, secrets hygiene · Owner: **F** (R) · Size: M
+### T0.2 — Repo scaffold, CI skeleton, secrets hygiene · Owner: **F** (R) · Size: M · ✅ reviewed 2026-11-21: approved with a patch (`.env` location, CI cache/race/permissions, T1.1 wiring); **you still need to run the stack and confirm** (see Status check)
 **Description:** *(Start from the T0.3 kit: `ops/compose.yml`, `ops/Caddyfile`, `backend/Dockerfile`, `.gitignore`, `.gitattributes` and the tested `cmd/api` skeleton already exist; extend them, do not recreate them.)* Create the monorepo layout from `SPEC.md` §4: Go module with `cmd/api` health endpoint, empty Android Compose project, `ops/compose.yml` (`dev` profile: Postgres, Mailpit, Caddy TLS proxy), `.gitattributes` (LF), `.gitignore` (keys, `.env`, keystores), `.env.example`, PR template with a security checklist, GitHub Actions skeleton (build + test + `gitleaks`).
 **Acceptance criteria**
 - [ ] `docker compose -f ops/compose.yml --profile dev up -d` starts Postgres, Mailpit, Caddy
@@ -110,7 +118,7 @@ Phase 3 builds on the audit chain (T1.3) and RBAC (T2.1): viewer, alerts, loggin
 **Dependencies:** T0.1 · **Files:** `backend/`, `android/`, `ops/compose.yml`, `.github/workflows/ci.yml`, `.gitattributes`, `.github/pull_request_template.md`
 **Reqs:** 5.1.3, 5.1.2 (PR template), 5.2.4 (skeleton)
 
-### T0.3 — Phone ↔ API over HTTPS (risk spike) · Owner: **C + U** · Size: S · 🟡 kit ready 2026-11-18 (`serein-T0.3-spike.zip`, steps in `docs/T0.3-phone-https.md`); Part A = PC + phone browser, Part B = app check after T0.2
+### T0.3 — Phone ↔ API over HTTPS (risk spike) · Owner: **C + U** · Size: S · ✅ **Part A passed 2026-11-19** (phone Chrome showed `{"status":"ok"}` over HTTPS via `adb reverse`; guide `docs/T0.3-phone-https.md`). **Part B** (app trusts the dev CA, blocks cleartext) is still open
 **Description:** Prove the riskiest plumbing early: the phone calls the Go API over TLS with no cleartext. I provide the mkcert/Caddy config, `network_security_config.xml` (debug trusts the dev CA; release pins), and `adb reverse` steps; you run them.
 **Acceptance criteria**
 - [ ] `GET https://localhost:8443/healthz` works from the phone's app and from the PC browser
@@ -119,7 +127,7 @@ Phase 3 builds on the audit chain (T1.3) and RBAC (T2.1): viewer, alerts, loggin
 **Verification:** screenshot of the app showing the health response; a failing-HTTP log line.
 **Dependencies:** T0.2 · **Reqs:** 1.3.4, 4.4.1
 
-### T0.4 — Compose theme from `DESIGN.md` + component gallery · Owner: **F** (R) · Size: M
+### T0.4 — Compose theme from `DESIGN.md` + component gallery · Owner: **F** (R) · Size: M · 🟡 code reviewed 2026-11-21 (50/50 design colours present, Material rules followed, no raw hex or dp in the gallery); **needs your light / dark / 2.0× font screenshots**
 **Description:** Implement `SereinTheme`: every `ColorScheme` role (light + dark, **tertiary mapped to secondary, `surfaceTint` transparent, Dynamic Color off**), full `Typography`, `Shapes`, spacing tokens, status colours. Add a debug-only *Gallery* screen that shows buttons, text fields (incl. error), badge, card, task row + checkbox, snackbar, sheet, dialog, password-strength meter, OTP field, status badges, in light/dark.
 **Acceptance criteria**
 - [ ] No raw hex or hand-picked `sp`/`dp` outside the theme package
@@ -129,7 +137,7 @@ Phase 3 builds on the audit chain (T1.3) and RBAC (T2.1): viewer, alerts, loggin
 **Dependencies:** T0.2 · **Files:** `android/.../ui/theme/*`, `.../ui/gallery/GalleryScreen.kt`
 **Reqs:** — (UI foundation; supports 6.3.1, 1.3.1 guidance UI)
 
-### T0.5 — API contract v0 (`openapi.yaml`) · Owner: **C** · Size: M · ✅ drafted, awaiting your review
+### T0.5 — API contract v0 (`openapi.yaml`) · Owner: **C** · Size: M · ✅ drafted and validated (69 operations); decisions in its hand-off still open for your OK
 **Description:** Define auth, MFA, tasks, roles, audit, and admin endpoints; permission per route; the error envelope `{code, message, correlation_id}`; standard headers; rate-limit responses.
 **Acceptance criteria**
 - [ ] Every route declares an auth requirement and a required permission
