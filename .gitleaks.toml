@@ -1,8 +1,10 @@
-﻿title = "serein gitleaks config"
+title = "serein gitleaks config"
 
 [extend]
 useDefault = true
 
-[[allowlists]]
-description = "Ignore example strings in documentation"
-paths = ['''^docs/''']
+[allowlist]
+description = "Ignore Go identifier false-positive (argon2.IDKey) in prompt docs"
+regexes = [
+  '''^argon2\.IDKey$''',
+]
