@@ -1,0 +1,14 @@
+package com.serein.app.ui.theme
+
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Shapes
+import androidx.compose.ui.unit.dp
+
+val SereinShapes = Shapes(
+    extraSmall = RoundedCornerShape(3.dp),
+    small = RoundedCornerShape(6.dp),
+    medium = RoundedCornerShape(13.dp),
+    large = RoundedCornerShape(18.dp),
+    extraLarge = RoundedCornerShape(18.dp)
+)
+

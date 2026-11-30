@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  RELEASE / default network policy (T0.3).
+  HTTPS only, system certificate authorities only, no dev CA.
+  Certificate pinning for the production host is added in T1.9.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <!-- T1.9: pin the production API certificate's public key (SPKI).
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">api.REPLACE-ME.example</domain>
+        <pin-set expiration="2027-12-31">
+            <pin digest="SHA-256">REPLACE_WITH_BASE64_SPKI_HASH=</pin>
+            <pin digest="SHA-256">REPLACE_WITH_BACKUP_PIN=</pin>
+        </pin-set>
+    </domain-config>
+    -->
+</network-security-config>

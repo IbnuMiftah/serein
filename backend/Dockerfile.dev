@@ -1,0 +1,8 @@
+# DEV image: copies a binary that was already built on your PC (see ops/dev-up.ps1).
+# Avoids downloading the ~300 MB Go toolchain image on slow connections.
+# CI/staging use the multi-stage Dockerfile instead.
+FROM gcr.io/distroless/static:nonroot
+COPY bin/api /api
+USER nonroot:nonroot
+EXPOSE 8080
+ENTRYPOINT ["/api"]

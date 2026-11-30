@@ -1,0 +1,11 @@
+﻿title = "serein gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Ignore example strings in AI prompt templates and briefs"
+paths = [
+  '''docs/prompts/.*''',
+  '''docs/briefs/.*'''
+]

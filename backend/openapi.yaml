@@ -1,0 +1,3899 @@
+# Serein API contract (generated, then maintained by Claude; see docs/PLAN.md T0.5)
+openapi: 3.1.0
+info:
+  title: Serein API
+  version: 0.1.0
+  description: 'Contract for the Serein task manager (Go API, Kotlin Android client). **Contract-first:** this file is the
+    source of truth for routes, permissions and errors.
+
+
+    **Rules every route follows**
+
+    - JSON only (`Content-Type: application/json`), except the attachment upload (multipart) and audit export (NDJSON). Unknown
+    JSON fields are rejected.
+
+    - Auth is a bearer access token. Cookies are never accepted for authentication; CORS is closed (no browser clients).
+
+    - Every operation declares `x-permission` (deny by default), `x-rate-limit`, and, for mutating/admin/audit operations,
+    `x-audit` (the audit event name).
+
+    - Errors always use the `Error` envelope with a `correlation_id`; messages are generic.
+
+    - Every response carries `X-Correlation-Id` and the security headers: `Strict-Transport-Security`, `Content-Security-Policy:
+    default-src ''none''; frame-ancestors ''none''`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy:
+    no-referrer`; auth responses add `Cache-Control: no-store`.
+
+    - Request bodies are size-limited (default 64 KB; uploads 2 MB).
+
+    '
+servers:
+- url: https://localhost:8443
+  description: Local dev via adb reverse + TLS proxy
+tags:
+- name: Health
+- name: Policy
+- name: Auth
+- name: Account
+- name: MFA
+- name: Tasks
+- name: Roles
+- name: Admin
+- name: Audit
+- name: Alerts
+- name: Incidents
+- name: Reviews
+- name: Settings
+- name: Training
+paths:
+  /healthz:
+    get:
+      tags:
+      - Health
+      summary: Liveness probe
+      operationId: getHealthz
+      description: Used by the app's connectivity check and by deploy/DR scripts. Reveals nothing about internals.
+      x-permission: public
+      x-rate-limit: standard
+      security: []
+      responses:
+        '200':
+          description: Liveness probe
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/policies/current:
+    get:
+      tags:
+      - Policy
+      summary: Current security and acceptable-use policy version
+      operationId: getPoliciesCurrent
+      x-permission: public
+      x-rate-limit: standard
+      security: []
+      responses:
+        '200':
+          description: Current security and acceptable-use policy version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PolicyCurrent'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/auth/register:
+    post:
+      tags:
+      - Auth
+      summary: Create an account (pending until email is verified)
+      operationId: postAuthRegister
+      description: Always responds 202 with the same body, whether or not the email already exists (no enumeration). Verifies
+        hCaptcha server-side; the password policy (length, breached list, personal info) is applied. Records the accepted
+        policy version.
+      x-permission: public
+      x-rate-limit: strict
+      x-audit: auth.register
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '202':
+          description: Create an account (pending until email is verified)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/auth/verify-email:
+    post:
+      tags:
+      - Auth
+      summary: Verify email with the 6-digit code
+      operationId: postAuthVerifyEmail
+      description: Code is hashed at rest, expires in 10 minutes, and is attempt-limited.
+      x-permission: public
+      x-rate-limit: strict
+      x-audit: auth.email.verify
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyEmailRequest'
+      responses:
+        '204':
+          description: Verify email with the 6-digit code
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/auth/resend-verification:
+    post:
+      tags:
+      - Auth
+      summary: Resend the verification code
+      operationId: postAuthResendVerification
+      description: Generic 202 always.
+      x-permission: public
+      x-rate-limit: strict
+      x-audit: auth.email.resend
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailCaptchaRequest'
+      responses:
+        '202':
+          description: Resend the verification code
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/auth/login:
+    post:
+      tags:
+      - Auth
+      summary: Sign in with email and password
+      operationId: postAuthLogin
+      description: Uniform `invalid_credentials` for unknown email, wrong password, unverified or disabled account. After
+        the lockout threshold, returns 429 `too_many_attempts` with Retry-After **identically for existing and unknown identifiers**
+        (the counter is keyed by identifier), even when the password is correct.
+      x-permission: public
+      x-rate-limit: strict
+      x-audit: auth.login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Sign in with email and password
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/auth/mfa/verify:
+    post:
+      tags:
+      - Auth
+      summary: Complete sign-in with a second factor
+      operationId: postAuthMfaVerify
+      description: TOTP codes are single-use per time step; backup codes are single-use.
+      x-permission: public
+      x-rate-limit: strict
+      x-audit: auth.mfa.verify
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MfaVerifyRequest'
+      responses:
+        '200':
+          description: Complete sign-in with a second factor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/auth/refresh:
+    post:
+      tags:
+      - Auth
+      summary: Rotate the refresh token and get a new access token
+      operationId: postAuthRefresh
+      description: Every use issues a new refresh token. Presenting an already-used token revokes the whole token family and
+        raises an alert (`refresh_token_reuse`).
+      x-permission: public
+      x-rate-limit: strict
+      x-audit: auth.token.refresh
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Rotate the refresh token and get a new access token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/auth/logout:
+    post:
+      tags:
+      - Auth
+      summary: Sign out (revokes the refresh-token family)
+      operationId: postAuthLogout
+      x-permission: account:self
+      x-rate-limit: standard
+      x-audit: auth.logout
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+      responses:
+        '204':
+          description: Sign out (revokes the refresh-token family)
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/auth/unlock:
+    post:
+      tags:
+      - Auth
+      summary: Unlock an account using the emailed link token
+      operationId: postAuthUnlock
+      x-permission: public
+      x-rate-limit: strict
+      x-audit: auth.account.unlock
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UnlockRequest'
+      responses:
+        '204':
+          description: Unlock an account using the emailed link token
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/auth/password/forgot:
+    post:
+      tags:
+      - Auth
+      summary: Request a password-reset email
+      operationId: postAuthPasswordForgot
+      description: Generic 202 always. Token is single-use, hashed, 15-minute expiry.
+      x-permission: public
+      x-rate-limit: strict
+      x-audit: auth.password.forgot
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailCaptchaRequest'
+      responses:
+        '202':
+          description: Request a password-reset email
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/auth/password/reset:
+    post:
+      tags:
+      - Auth
+      summary: Set a new password with the emailed token
+      operationId: postAuthPasswordReset
+      description: Requires `mfa_code` when the account has MFA. On success all sessions are revoked.
+      x-permission: public
+      x-rate-limit: strict
+      x-audit: auth.password.reset
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordResetRequest'
+      responses:
+        '204':
+          description: Set a new password with the emailed token
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/me:
+    get:
+      tags:
+      - Account
+      summary: Get my profile
+      operationId: getMe
+      x-permission: account:self
+      x-rate-limit: standard
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Get my profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+    patch:
+      tags:
+      - Account
+      summary: Update my display name
+      operationId: patchMe
+      x-permission: account:self
+      x-rate-limit: standard
+      x-audit: account.profile.update
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProfileUpdate'
+      responses:
+        '200':
+          description: Update my display name
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+    delete:
+      tags:
+      - Account
+      summary: Delete my account and erase my data
+      operationId: deleteMe
+      description: Requires password (+ MFA code if enrolled). Erases PII and destroys the user's encryption key (crypto-shredding).
+      x-permission: account:self
+      x-rate-limit: strict
+      x-audit: account.delete
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeleteAccountRequest'
+      responses:
+        '202':
+          description: Delete my account and erase my data
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/me/export:
+    get:
+      tags:
+      - Account
+      summary: Export my data
+      operationId: getMeExport
+      x-permission: account:self
+      x-rate-limit: strict
+      x-audit: account.export
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Export my data
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/me/email-change:
+    post:
+      tags:
+      - Account
+      summary: Start an email change (re-authentication required)
+      operationId: postMeEmailChange
+      x-permission: account:self
+      x-rate-limit: strict
+      x-audit: account.email.change.start
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailChangeRequest'
+      responses:
+        '202':
+          description: Start an email change (re-authentication required)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/me/email-change/confirm:
+    post:
+      tags:
+      - Account
+      summary: Confirm the new email with the emailed code
+      operationId: postMeEmailChangeConfirm
+      x-permission: account:self
+      x-rate-limit: strict
+      x-audit: account.email.change.confirm
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CodeRequest'
+      responses:
+        '204':
+          description: Confirm the new email with the emailed code
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/me/password:
+    post:
+      tags:
+      - Account
+      summary: Change my password
+      operationId: postMePassword
+      description: Needs the current password (+ MFA code if enrolled). Revokes all other sessions.
+      x-permission: account:self
+      x-rate-limit: strict
+      x-audit: account.password.change
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordChangeRequest'
+      responses:
+        '204':
+          description: Change my password
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/me/policy-acceptance:
+    post:
+      tags:
+      - Account
+      summary: Accept a policy version
+      operationId: postMePolicyAcceptance
+      x-permission: account:self
+      x-rate-limit: standard
+      x-audit: account.policy.accept
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PolicyAcceptance'
+      responses:
+        '204':
+          description: Accept a policy version
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/me/sessions:
+    get:
+      tags:
+      - Account
+      summary: List my active sessions
+      operationId: getMeSessions
+      x-permission: account:self
+      x-rate-limit: standard
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: List my active sessions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/me/sessions/{id}:
+    delete:
+      tags:
+      - Account
+      summary: Sign out one of my sessions
+      operationId: deleteMeSessionsById
+      x-permission: account:self
+      x-rate-limit: standard
+      x-audit: account.session.revoke
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      responses:
+        '204':
+          description: Sign out one of my sessions
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/me/sessions/revoke-others:
+    post:
+      tags:
+      - Account
+      summary: Sign out everywhere else
+      operationId: postMeSessionsRevokeOthers
+      x-permission: account:self
+      x-rate-limit: standard
+      x-audit: account.session.revoke_others
+      security:
+      - bearerAuth: []
+      responses:
+        '204':
+          description: Sign out everywhere else
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/me/mfa/enroll:
+    post:
+      tags:
+      - MFA
+      summary: Begin TOTP enrolment (returns secret once)
+      operationId: postMeMfaEnroll
+      x-permission: account:self
+      x-rate-limit: strict
+      x-audit: mfa.enroll.start
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Begin TOTP enrolment (returns secret once)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MfaEnrollment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/me/mfa/enable:
+    post:
+      tags:
+      - MFA
+      summary: Confirm enrolment with a code; returns backup codes once
+      operationId: postMeMfaEnable
+      x-permission: account:self
+      x-rate-limit: strict
+      x-audit: mfa.enable
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CodeRequest'
+      responses:
+        '200':
+          description: Confirm enrolment with a code; returns backup codes once
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupCodes'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/me/mfa/backup-codes/regenerate:
+    post:
+      tags:
+      - MFA
+      summary: Regenerate backup codes
+      operationId: postMeMfaBackupCodesRegenerate
+      x-permission: account:self
+      x-rate-limit: strict
+      x-audit: mfa.backup.regenerate
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MfaDisableRequest'
+      responses:
+        '200':
+          description: Regenerate backup codes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupCodes'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/me/mfa:
+    delete:
+      tags:
+      - MFA
+      summary: Disable MFA (not allowed for privileged roles)
+      operationId: deleteMeMfa
+      description: Returns 403 `mfa_enrollment_required` for admin, security_officer and auditor.
+      x-permission: account:self
+      x-rate-limit: strict
+      x-audit: mfa.disable
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MfaDisableRequest'
+      responses:
+        '204':
+          description: Disable MFA (not allowed for privileged roles)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/tasks:
+    get:
+      tags:
+      - Tasks
+      summary: List my tasks
+      operationId: getTasks
+      x-permission: tasks:own
+      x-rate-limit: standard
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: filter
+        in: query
+        schema:
+          type: string
+          enum:
+          - all
+          - today
+          - done
+          default: all
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: List my tasks
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+    post:
+      tags:
+      - Tasks
+      summary: Create a task
+      operationId: postTasks
+      x-permission: tasks:own
+      x-rate-limit: standard
+      x-audit: task.create
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskCreate'
+      responses:
+        '201':
+          description: Create a task
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/tasks/{id}:
+    get:
+      tags:
+      - Tasks
+      summary: Get one of my tasks
+      operationId: getTasksById
+      description: Another user's task id returns 404 (never reveals existence).
+      x-permission: tasks:own
+      x-rate-limit: standard
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Get one of my tasks
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+    patch:
+      tags:
+      - Tasks
+      summary: Update a task
+      operationId: patchTasksById
+      x-permission: tasks:own
+      x-rate-limit: standard
+      x-audit: task.update
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskUpdate'
+      responses:
+        '200':
+          description: Update a task
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+    delete:
+      tags:
+      - Tasks
+      summary: Delete a task (soft delete, purged after 30 days)
+      operationId: deleteTasksById
+      x-permission: tasks:own
+      x-rate-limit: standard
+      x-audit: task.delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      responses:
+        '204':
+          description: Delete a task (soft delete, purged after 30 days)
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/tasks/{id}/attachments:
+    get:
+      tags:
+      - Tasks
+      summary: List attachments of a task
+      operationId: getTasksByIdAttachments
+      x-permission: tasks:own
+      x-rate-limit: standard
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: List attachments of a task
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+    post:
+      tags:
+      - Tasks
+      summary: Upload an attachment
+      operationId: postTasksByIdAttachments
+      description: 'Allow-listed types only; stored under a random name outside any public path; served with Content-Disposition:
+        attachment.'
+      x-permission: tasks:own
+      x-rate-limit: upload
+      x-audit: task.attachment.upload
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: png, jpg, pdf or txt; max 2 MB; content sniffed by magic bytes, not by extension.
+              additionalProperties: false
+              required:
+              - file
+      responses:
+        '201':
+          description: Upload an attachment
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Attachment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/tasks/{id}/attachments/{attachment_id}:
+    get:
+      tags:
+      - Tasks
+      summary: Download an attachment
+      operationId: getTasksByIdAttachmentsByAttachmentId
+      x-permission: tasks:own
+      x-rate-limit: standard
+      x-audit: task.attachment.download
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      - name: attachment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Download an attachment
+          content:
+            application/json:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+    delete:
+      tags:
+      - Tasks
+      summary: Delete an attachment
+      operationId: deleteTasksByIdAttachmentsByAttachmentId
+      x-permission: tasks:own
+      x-rate-limit: standard
+      x-audit: task.attachment.delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      - name: attachment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Delete an attachment
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/role-requests:
+    post:
+      tags:
+      - Roles
+      summary: Request a role grant or revoke
+      operationId: postRoleRequests
+      description: Privileged roles are `admin`, `security_officer`, `auditor`. Requests expire after 72 hours.
+      x-permission: roles:request
+      x-rate-limit: standard
+      x-audit: role.request.create
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleRequestCreate'
+      responses:
+        '201':
+          description: Request a role grant or revoke
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleRequest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+      x-additional-permission: roles:request:behalf (only when target_user_id is another user)
+  /v1/role-requests/mine:
+    get:
+      tags:
+      - Roles
+      summary: Requests I made or that target me
+      operationId: getRoleRequestsMine
+      x-permission: roles:request
+      x-rate-limit: standard
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Requests I made or that target me
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleRequestPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/role-requests/pending:
+    get:
+      tags:
+      - Roles
+      summary: Requests waiting for my decision
+      operationId: getRoleRequestsPending
+      description: Each item carries `can_decide` and `blocked_reason` so the app can explain separation-of-duties blocks.
+      x-permission: roles:approve
+      x-rate-limit: standard
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Requests waiting for my decision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleRequestPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/role-requests/{id}:
+    get:
+      tags:
+      - Roles
+      summary: Get a role request
+      operationId: getRoleRequestsById
+      description: Visible to the requester, the target, and eligible approvers only.
+      x-permission: roles:request
+      x-rate-limit: standard
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Get a role request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/role-requests/{id}/approve:
+    post:
+      tags:
+      - Roles
+      summary: Approve a role request
+      operationId: postRoleRequestsByIdApprove
+      description: '**Invariant:** approver is neither the requester nor the target. Violations return 403 `separation_of_duties`,
+        are audited, and raise an alert. Enforced again by a database constraint. Applying the change starts a new token family
+        for the target.'
+      x-permission: roles:approve
+      x-rate-limit: admin
+      x-audit: role.request.approve
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecisionInput'
+      responses:
+        '200':
+          description: Approve a role request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleRequest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/role-requests/{id}/reject:
+    post:
+      tags:
+      - Roles
+      summary: Reject a role request
+      operationId: postRoleRequestsByIdReject
+      x-permission: roles:approve
+      x-rate-limit: admin
+      x-audit: role.request.reject
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecisionInput'
+      responses:
+        '200':
+          description: Reject a role request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleRequest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/role-requests/{id}/cancel:
+    post:
+      tags:
+      - Roles
+      summary: Cancel my pending request
+      operationId: postRoleRequestsByIdCancel
+      x-permission: roles:request
+      x-rate-limit: standard
+      x-audit: role.request.cancel
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Cancel my pending request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleRequest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/admin/users:
+    get:
+      tags:
+      - Admin
+      summary: List users and status
+      operationId: getAdminUsers
+      x-permission: users:read
+      x-rate-limit: admin
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - pending
+          - active
+          - locked
+          - disabled
+      - name: q
+        in: query
+        schema:
+          type: string
+          maxLength: 80
+        description: Search by email or name.
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: List users and status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+      x-network-restricted: true
+  /v1/admin/users/{id}:
+    get:
+      tags:
+      - Admin
+      summary: Get a user
+      operationId: getAdminUsersById
+      x-permission: users:read
+      x-rate-limit: admin
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Get a user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+      x-network-restricted: true
+  /v1/admin/users/{id}/disable:
+    post:
+      tags:
+      - Admin
+      summary: Disable an account
+      operationId: postAdminUsersByIdDisable
+      description: Containment action. Takes effect on the user's next request.
+      x-permission: users:contain
+      x-rate-limit: admin
+      x-audit: admin.user.disable
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContainInput'
+      responses:
+        '200':
+          description: Disable an account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+      x-network-restricted: true
+  /v1/admin/users/{id}/enable:
+    post:
+      tags:
+      - Admin
+      summary: Re-enable an account
+      operationId: postAdminUsersByIdEnable
+      description: Containment action. Takes effect on the user's next request.
+      x-permission: users:contain
+      x-rate-limit: admin
+      x-audit: admin.user.enable
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContainInput'
+      responses:
+        '200':
+          description: Re-enable an account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+      x-network-restricted: true
+  /v1/admin/users/{id}/unlock:
+    post:
+      tags:
+      - Admin
+      summary: Unlock an account
+      operationId: postAdminUsersByIdUnlock
+      description: Containment action. Takes effect on the user's next request.
+      x-permission: users:contain
+      x-rate-limit: admin
+      x-audit: admin.user.unlock
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContainInput'
+      responses:
+        '200':
+          description: Unlock an account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+      x-network-restricted: true
+  /v1/admin/users/{id}/force-logout:
+    post:
+      tags:
+      - Admin
+      summary: Revoke all sessions and tokens of a user
+      operationId: postAdminUsersByIdForceLogout
+      description: Containment action. Takes effect on the user's next request.
+      x-permission: users:contain
+      x-rate-limit: admin
+      x-audit: admin.user.force_logout
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContainInput'
+      responses:
+        '200':
+          description: Revoke all sessions and tokens of a user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+      x-network-restricted: true
+  /v1/audit/events:
+    get:
+      tags:
+      - Audit
+      summary: Read the audit log
+      operationId: getAuditEvents
+      description: Not available to `admin` (separation of duties). Reading the log is itself audited.
+      x-permission: audit:read
+      x-rate-limit: admin
+      x-audit: audit.read
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: from
+        in: query
+        schema:
+          type: string
+          format: date-time
+      - name: to
+        in: query
+        schema:
+          type: string
+          format: date-time
+      - name: actor_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+      - name: action
+        in: query
+        schema:
+          type: string
+          maxLength: 80
+      - name: outcome
+        in: query
+        schema:
+          type: string
+          enum:
+          - success
+          - denied
+          - failure
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Read the audit log
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditEventPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+      x-network-restricted: true
+  /v1/audit/verify:
+    get:
+      tags:
+      - Audit
+      summary: Verify the audit hash chain
+      operationId: getAuditVerify
+      description: Walks the chain; reports the first broken row if any. A failure raises a critical alert.
+      x-permission: audit:verify
+      x-rate-limit: admin
+      x-audit: audit.verify
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Verify the audit hash chain
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditVerify'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+      x-network-restricted: true
+  /v1/audit/export:
+    get:
+      tags:
+      - Audit
+      summary: Export the audit log (NDJSON)
+      operationId: getAuditExport
+      x-permission: audit:export
+      x-rate-limit: admin
+      x-audit: audit.export
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: from
+        in: query
+        schema:
+          type: string
+          format: date-time
+      - name: to
+        in: query
+        schema:
+          type: string
+          format: date-time
+      responses:
+        '200':
+          description: Export the audit log (NDJSON)
+          content:
+            application/json:
+              schema:
+                type: string
+                description: application/x-ndjson, one event per line.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+      x-network-restricted: true
+  /v1/alerts:
+    get:
+      tags:
+      - Alerts
+      summary: List alerts
+      operationId: getAlerts
+      description: Any-of permission. Holders of only `alerts:escalated` (admin) see just the alerts escalated to them.
+      x-permission: '[alerts:read, alerts:escalated]'
+      x-rate-limit: standard
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - open
+          - acknowledged
+          - closed
+      - name: severity
+        in: query
+        schema:
+          type: string
+          enum:
+          - info
+          - warning
+          - critical
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: List alerts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlertPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/alerts/{id}/ack:
+    post:
+      tags:
+      - Alerts
+      summary: Acknowledge an alert (stops escalation)
+      operationId: postAlertsByIdAck
+      x-permission: '[alerts:ack, alerts:escalated]'
+      x-rate-limit: standard
+      x-audit: alert.ack
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Acknowledge an alert (stops escalation)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Alert'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/security/overview:
+    get:
+      tags:
+      - Alerts
+      summary: Security overview counts
+      operationId: getSecurityOverview
+      x-permission: overview:read
+      x-rate-limit: standard
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Security overview counts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Overview'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/incidents/report:
+    post:
+      tags:
+      - Incidents
+      summary: Report suspicious activity
+      operationId: postIncidentsReport
+      x-permission: incidents:report
+      x-rate-limit: strict
+      x-audit: incident.report
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IncidentReport'
+      responses:
+        '201':
+          description: Report suspicious activity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Incident'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/incidents:
+    get:
+      tags:
+      - Incidents
+      summary: List incidents
+      operationId: getIncidents
+      x-permission: incidents:read
+      x-rate-limit: admin
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: List incidents
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncidentPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/incidents/{id}:
+    patch:
+      tags:
+      - Incidents
+      summary: Move an incident through the response stages
+      operationId: patchIncidentsById
+      x-permission: incidents:manage
+      x-rate-limit: admin
+      x-audit: incident.update
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IncidentUpdate'
+      responses:
+        '200':
+          description: Move an incident through the response stages
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Incident'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/access-reviews:
+    get:
+      tags:
+      - Reviews
+      summary: List access-review campaigns
+      operationId: getAccessReviews
+      x-permission: reviews:read
+      x-rate-limit: admin
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: List access-review campaigns
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessReviewPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/access-reviews/{id}/items:
+    get:
+      tags:
+      - Reviews
+      summary: List the assignments in a review
+      operationId: getAccessReviewsByIdItems
+      x-permission: reviews:read
+      x-rate-limit: admin
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: List the assignments in a review
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessReviewItemPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/access-reviews/{id}/items/{item_id}/decision:
+    post:
+      tags:
+      - Reviews
+      summary: Certify or revoke an assignment
+      operationId: postAccessReviewsByIdItemsByItemIdDecision
+      description: A reviewer cannot decide on their own assignment (`separation_of_duties`).
+      x-permission: reviews:decide
+      x-rate-limit: admin
+      x-audit: review.decide
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      - name: item_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewDecision'
+      responses:
+        '200':
+          description: Certify or revoke an assignment
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessReviewItem'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/admin/security-settings:
+    get:
+      tags:
+      - Settings
+      summary: View security settings
+      operationId: getAdminSecuritySettings
+      x-permission: settings:read
+      x-rate-limit: admin
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: View security settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecuritySettings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+      x-network-restricted: true
+  /v1/admin/security-settings/changes:
+    post:
+      tags:
+      - Settings
+      summary: Request a security-setting change
+      operationId: postAdminSecuritySettingsChanges
+      x-permission: settings:request
+      x-rate-limit: admin
+      x-audit: settings.change.request
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettingChangeCreate'
+      responses:
+        '201':
+          description: Request a security-setting change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettingChange'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+      x-network-restricted: true
+    get:
+      tags:
+      - Settings
+      summary: List setting-change requests
+      operationId: getAdminSecuritySettingsChanges
+      x-permission: settings:read
+      x-rate-limit: admin
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: List setting-change requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettingChangePage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+      x-network-restricted: true
+  /v1/admin/security-settings/changes/{id}/approve:
+    post:
+      tags:
+      - Settings
+      summary: Approve a setting change
+      operationId: postAdminSecuritySettingsChangesByIdApprove
+      description: Approver cannot be the requester (`separation_of_duties`). Emits a config-change system event and an alert.
+      x-permission: settings:approve
+      x-rate-limit: admin
+      x-audit: settings.change.approve
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecisionInput'
+      responses:
+        '200':
+          description: Approve a setting change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettingChange'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+      x-network-restricted: true
+  /v1/admin/security-settings/changes/{id}/reject:
+    post:
+      tags:
+      - Settings
+      summary: Reject a setting change
+      operationId: postAdminSecuritySettingsChangesByIdReject
+      x-permission: settings:approve
+      x-rate-limit: admin
+      x-audit: settings.change.reject
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecisionInput'
+      responses:
+        '200':
+          description: Reject a setting change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettingChange'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+      x-network-restricted: true
+  /v1/training/modules:
+    get:
+      tags:
+      - Training
+      summary: List security-awareness modules
+      operationId: getTrainingModules
+      x-permission: training:self
+      x-rate-limit: standard
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: List security-awareness modules
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrainingModulePage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/training/modules/{module_id}/complete:
+    post:
+      tags:
+      - Training
+      summary: Record module completion
+      operationId: postTrainingModulesByModuleIdComplete
+      x-permission: training:self
+      x-rate-limit: standard
+      x-audit: training.complete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: module_id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrainingComplete'
+      responses:
+        '200':
+          description: Record module completion
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrainingModule'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/admin/training/completion:
+    get:
+      tags:
+      - Training
+      summary: Training completion across users
+      operationId: getAdminTrainingCompletion
+      x-permission: training:report
+      x-rate-limit: admin
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Training completion across users
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrainingCompletionPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  headers:
+    XCorrelationId:
+      description: Request correlation id; quote it when reporting a problem.
+      schema:
+        type: string
+    RetryAfter:
+      description: Seconds until the client may retry.
+      schema:
+        type: integer
+  parameters:
+    Cursor:
+      name: cursor
+      in: query
+      schema:
+        type: string
+      description: Opaque cursor from a previous page.
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
+    Id:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    BadRequest:
+      description: Validation failed (`invalid_input`) or malformed JSON, unknown field, or CAPTCHA failure.
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Missing, invalid, expired, or revoked token (`unauthenticated`), or bad credentials (`invalid_credentials`).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Authenticated but not permitted (`forbidden`, `separation_of_duties`, `mfa_enrollment_required`). Also
+        returned instead of 404 when existence must not leak.
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Not found, or not visible to the caller (`not_found`).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: State conflict (`conflict`).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooLarge:
+      description: Body over the limit (`payload_too_large`).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: Rate limit or lockout (`rate_limited` / `too_many_attempts`).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Internal:
+      description: Unexpected error (`internal`). Generic message only.
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      type: object
+      properties:
+        code:
+          type: string
+          enum:
+          - invalid_input
+          - invalid_credentials
+          - too_many_attempts
+          - unauthenticated
+          - forbidden
+          - separation_of_duties
+          - mfa_required
+          - invalid_mfa_code
+          - mfa_enrollment_required
+          - captcha_failed
+          - not_found
+          - conflict
+          - payload_too_large
+          - unsupported_media_type
+          - rate_limited
+          - internal
+        message:
+          type: string
+          description: Generic, user-safe text. Never SQL, stack traces, paths, or which credential was wrong.
+        correlation_id:
+          type: string
+          description: Matches X-Correlation-Id; look this up in the internal logs.
+        retry_after_seconds:
+          type: integer
+          minimum: 0
+      additionalProperties: false
+      required:
+      - code
+      - message
+      - correlation_id
+    UserSummary:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        roles:
+          type: array
+          items:
+            type: string
+            enum:
+            - member
+            - admin
+            - security_officer
+            - auditor
+      additionalProperties: false
+      required:
+      - id
+      - email
+      - display_name
+      - roles
+    Profile:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        display_name:
+          type: string
+        roles:
+          type: array
+          items:
+            type: string
+            enum:
+            - member
+            - admin
+            - security_officer
+            - auditor
+        email_verified:
+          type: boolean
+        mfa_enabled:
+          type: boolean
+        mfa_mandatory:
+          type: boolean
+        policy_version_accepted:
+          type: string
+        policy_reacceptance_required:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+      required:
+      - id
+      - email
+      - display_name
+      - roles
+      - email_verified
+      - mfa_enabled
+      - mfa_mandatory
+      - policy_version_accepted
+    TokenPair:
+      type: object
+      properties:
+        token_type:
+          type: string
+          enum:
+          - Bearer
+        access_token:
+          type: string
+          description: Short-lived JWT (about 10 min). Keep in memory only.
+        access_expires_in:
+          type: integer
+          description: Seconds.
+        refresh_token:
+          type: string
+          description: Opaque, single-use; rotates on every refresh.
+        refresh_expires_in:
+          type: integer
+        user:
+          $ref: '#/components/schemas/UserSummary'
+      additionalProperties: false
+      required:
+      - token_type
+      - access_token
+      - access_expires_in
+      - refresh_token
+      - refresh_expires_in
+      - user
+    MfaRequired:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+          - mfa_required
+        mfa_token:
+          type: string
+          description: Single-purpose, 5-minute token; only valid for /auth/mfa/verify.
+        methods:
+          type: array
+          items:
+            type: string
+            enum:
+            - totp
+            - backup_code
+      additionalProperties: false
+      required:
+      - status
+      - mfa_token
+      - methods
+    LoginResult:
+      oneOf:
+      - $ref: '#/components/schemas/TokenPair'
+      - $ref: '#/components/schemas/MfaRequired'
+      description: TokenPair when no second factor is enrolled; MfaRequired otherwise. Clients branch on the presence of `mfa_token`.
+    RegisterRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        password:
+          type: string
+          minLength: 12
+          maxLength: 128
+          format: password
+        policy_version:
+          type: string
+        captcha_token:
+          type: string
+      additionalProperties: false
+      required:
+      - email
+      - display_name
+      - password
+      - policy_version
+      - captcha_token
+    VerifyEmailRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        code:
+          type: string
+          pattern: ^[0-9]{6}$
+      additionalProperties: false
+      required:
+      - email
+      - code
+    EmailCaptchaRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        captcha_token:
+          type: string
+      additionalProperties: false
+      required:
+      - email
+      - captcha_token
+    LoginRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          maxLength: 128
+          format: password
+      additionalProperties: false
+      required:
+      - email
+      - password
+    MfaVerifyRequest:
+      type: object
+      properties:
+        mfa_token:
+          type: string
+        type:
+          type: string
+          enum:
+          - totp
+          - backup_code
+        code:
+          type: string
+          maxLength: 32
+      additionalProperties: false
+      required:
+      - mfa_token
+      - type
+      - code
+    RefreshRequest:
+      type: object
+      properties:
+        refresh_token:
+          type: string
+      additionalProperties: false
+      required:
+      - refresh_token
+    LogoutRequest:
+      type: object
+      properties:
+        refresh_token:
+          type: string
+      additionalProperties: false
+    UnlockRequest:
+      type: object
+      properties:
+        token:
+          type: string
+      additionalProperties: false
+      required:
+      - token
+    PasswordResetRequest:
+      type: object
+      properties:
+        token:
+          type: string
+        new_password:
+          type: string
+          minLength: 12
+          maxLength: 128
+          format: password
+        mfa_code:
+          type: string
+          description: Required when the account has MFA enrolled.
+      additionalProperties: false
+      required:
+      - token
+      - new_password
+    PasswordChangeRequest:
+      type: object
+      properties:
+        current_password:
+          type: string
+          format: password
+        new_password:
+          type: string
+          minLength: 12
+          maxLength: 128
+          format: password
+        mfa_code:
+          type: string
+      additionalProperties: false
+      required:
+      - current_password
+      - new_password
+    ProfileUpdate:
+      type: object
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 80
+      additionalProperties: false
+    EmailChangeRequest:
+      type: object
+      properties:
+        new_email:
+          type: string
+          format: email
+          maxLength: 254
+        current_password:
+          type: string
+          format: password
+      additionalProperties: false
+      required:
+      - new_email
+      - current_password
+    CodeRequest:
+      type: object
+      properties:
+        code:
+          type: string
+          pattern: ^[0-9]{6}$
+      additionalProperties: false
+      required:
+      - code
+    PolicyCurrent:
+      type: object
+      properties:
+        version:
+          type: string
+        effective_date:
+          type: string
+          format: date
+        documents:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              title:
+                type: string
+              url:
+                type: string
+                format: uri
+            additionalProperties: false
+            required:
+            - id
+            - title
+            - url
+      additionalProperties: false
+      required:
+      - version
+      - effective_date
+      - documents
+    PolicyAcceptance:
+      type: object
+      properties:
+        version:
+          type: string
+      additionalProperties: false
+      required:
+      - version
+    Session:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        device:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        last_seen_at:
+          type: string
+          format: date-time
+        current:
+          type: boolean
+        ip:
+          type: string
+      additionalProperties: false
+      required:
+      - id
+      - created_at
+      - last_seen_at
+      - current
+    DeleteAccountRequest:
+      type: object
+      properties:
+        password:
+          type: string
+          format: password
+        mfa_code:
+          type: string
+      additionalProperties: false
+      required:
+      - password
+    MfaEnrollment:
+      type: object
+      properties:
+        otpauth_uri:
+          type: string
+          description: Render as a QR code. Shown once.
+        manual_key:
+          type: string
+          description: Base32 secret for manual entry. Shown once.
+      additionalProperties: false
+      required:
+      - otpauth_uri
+      - manual_key
+    BackupCodes:
+      type: object
+      properties:
+        backup_codes:
+          type: array
+          minItems: 10
+          maxItems: 10
+          items:
+            type: string
+          description: Shown once; stored hashed.
+      additionalProperties: false
+      required:
+      - backup_codes
+    MfaDisableRequest:
+      type: object
+      properties:
+        password:
+          type: string
+          format: password
+        code:
+          type: string
+      additionalProperties: false
+      required:
+      - password
+      - code
+    Task:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        notes:
+          type: string
+          maxLength: 5000
+        due_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        done:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+      required:
+      - id
+      - title
+      - done
+      - created_at
+      - updated_at
+    TaskCreate:
+      type: object
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        notes:
+          type: string
+          maxLength: 5000
+        due_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      additionalProperties: false
+      required:
+      - title
+    TaskUpdate:
+      type: object
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        notes:
+          type: string
+          maxLength: 5000
+        due_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        done:
+          type: boolean
+      additionalProperties: false
+    Attachment:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        filename:
+          type: string
+          maxLength: 120
+        content_type:
+          type: string
+          enum:
+          - image/png
+          - image/jpeg
+          - application/pdf
+          - text/plain
+        size_bytes:
+          type: integer
+          maximum: 2097152
+        created_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+      required:
+      - id
+      - filename
+      - content_type
+      - size_bytes
+      - created_at
+    RoleRequestCreate:
+      type: object
+      properties:
+        target_user_id:
+          type: string
+          format: uuid
+          description: Omit for self. Setting another user requires roles:request:behalf.
+        role:
+          type: string
+          enum:
+          - admin
+          - security_officer
+          - auditor
+        action:
+          type: string
+          enum:
+          - grant
+          - revoke
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 500
+      additionalProperties: false
+      required:
+      - role
+      - action
+      - reason
+    RoleRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        requester:
+          $ref: '#/components/schemas/UserSummary'
+        target:
+          $ref: '#/components/schemas/UserSummary'
+        role:
+          type: string
+          enum:
+          - member
+          - admin
+          - security_officer
+          - auditor
+        action:
+          type: string
+          enum:
+          - grant
+          - revoke
+        reason:
+          type: string
+        status:
+          type: string
+          enum:
+          - pending
+          - approved
+          - rejected
+          - expired
+          - cancelled
+          - applied
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        decided_by:
+          oneOf:
+          - $ref: '#/components/schemas/UserSummary'
+          - type: 'null'
+        decision_comment:
+          type:
+          - string
+          - 'null'
+        can_decide:
+          type: boolean
+          description: False when separation of duties blocks the caller; see `blocked_reason`.
+        blocked_reason:
+          type:
+          - string
+          - 'null'
+      additionalProperties: false
+      required:
+      - id
+      - requester
+      - target
+      - role
+      - action
+      - reason
+      - status
+      - created_at
+      - expires_at
+    DecisionInput:
+      type: object
+      properties:
+        comment:
+          type: string
+          maxLength: 500
+      additionalProperties: false
+    ContainInput:
+      type: object
+      properties:
+        reason:
+          type: string
+          minLength: 5
+          maxLength: 300
+      additionalProperties: false
+      required:
+      - reason
+    AdminUser:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        display_name:
+          type: string
+        roles:
+          type: array
+          items:
+            type: string
+            enum:
+            - member
+            - admin
+            - security_officer
+            - auditor
+        status:
+          type: string
+          enum:
+          - pending
+          - active
+          - locked
+          - disabled
+        mfa_enabled:
+          type: boolean
+        last_login_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+      required:
+      - id
+      - email
+      - display_name
+      - roles
+      - status
+      - mfa_enabled
+      - created_at
+    AuditEvent:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        ts:
+          type: string
+          format: date-time
+        actor_id:
+          oneOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+        actor_name:
+          type: string
+        ip:
+          type: string
+        action:
+          type: string
+          examples:
+          - auth.login.failed
+          - role.request.approved
+        resource:
+          type: string
+        outcome:
+          type: string
+          enum:
+          - success
+          - denied
+          - failure
+        correlation_id:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+          description: Decrypted for authorised readers; never contains secrets.
+        hash:
+          type: string
+        prev_hash:
+          type: string
+      additionalProperties: false
+      required:
+      - id
+      - ts
+      - action
+      - outcome
+      - hash
+      - prev_hash
+    AuditVerify:
+      type: object
+      properties:
+        valid:
+          type: boolean
+        events_checked:
+          type: integer
+        first_broken_id:
+          type:
+          - integer
+          - 'null'
+        checked_at:
+          type: string
+          format: date-time
+        last_checkpoint:
+          type:
+          - string
+          - 'null'
+      additionalProperties: false
+      required:
+      - valid
+      - events_checked
+      - checked_at
+    Alert:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        rule:
+          type: string
+          examples:
+          - refresh_token_reuse
+        severity:
+          type: string
+          enum:
+          - info
+          - warning
+          - critical
+        title:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum:
+          - open
+          - acknowledged
+          - closed
+        escalated:
+          type: boolean
+        escalates_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        acknowledged_by:
+          oneOf:
+          - $ref: '#/components/schemas/UserSummary'
+          - type: 'null'
+      additionalProperties: false
+      required:
+      - id
+      - rule
+      - severity
+      - title
+      - created_at
+      - status
+      - escalated
+    IncidentReport:
+      type: object
+      properties:
+        category:
+          type: string
+          enum:
+          - phishing
+          - suspicious_login
+          - lost_device
+          - other
+        description:
+          type: string
+          minLength: 10
+          maxLength: 1000
+      additionalProperties: false
+      required:
+      - category
+      - description
+    Incident:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        category:
+          type: string
+        description:
+          type: string
+        reported_by:
+          oneOf:
+          - $ref: '#/components/schemas/UserSummary'
+          - type: 'null'
+        stage:
+          type: string
+          enum:
+          - reported
+          - triaged
+          - contained
+          - eradicated
+          - recovered
+          - closed
+        notes:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+      required:
+      - id
+      - category
+      - stage
+      - created_at
+      - updated_at
+    IncidentUpdate:
+      type: object
+      properties:
+        stage:
+          type: string
+          enum:
+          - triaged
+          - contained
+          - eradicated
+          - recovered
+          - closed
+        notes:
+          type: string
+          maxLength: 2000
+      additionalProperties: false
+    AccessReview:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        opened_at:
+          type: string
+          format: date-time
+        due_at:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum:
+          - open
+          - completed
+        items_total:
+          type: integer
+        items_decided:
+          type: integer
+      additionalProperties: false
+      required:
+      - id
+      - opened_at
+      - due_at
+      - status
+      - items_total
+      - items_decided
+    AccessReviewItem:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        user:
+          $ref: '#/components/schemas/UserSummary'
+        role:
+          type: string
+          enum:
+          - member
+          - admin
+          - security_officer
+          - auditor
+        granted_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        flag:
+          type: string
+          enum:
+          - older_than_90_days
+          - unused_90_days
+          - both
+          - none
+        decision:
+          type: string
+          enum:
+          - pending
+          - certified
+          - revoked
+        can_decide:
+          type: boolean
+      additionalProperties: false
+      required:
+      - id
+      - user
+      - role
+      - granted_at
+      - flag
+      - decision
+      - can_decide
+    ReviewDecision:
+      type: object
+      properties:
+        decision:
+          type: string
+          enum:
+          - certify
+          - revoke
+        comment:
+          type: string
+          maxLength: 500
+      additionalProperties: false
+      required:
+      - decision
+    SecuritySettings:
+      type: object
+      properties:
+        lockout_threshold:
+          type: integer
+        lockout_minutes:
+          type: integer
+        access_token_minutes:
+          type: integer
+        idle_timeout_minutes:
+          type: integer
+        absolute_session_hours:
+          type: integer
+        audit_retention_months:
+          type: integer
+        system_log_retention_days:
+          type: integer
+      additionalProperties: false
+      required:
+      - lockout_threshold
+      - lockout_minutes
+      - access_token_minutes
+      - idle_timeout_minutes
+      - absolute_session_hours
+    SettingChangeCreate:
+      type: object
+      properties:
+        setting:
+          type: string
+        value:
+          type: integer
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 500
+      additionalProperties: false
+      required:
+      - setting
+      - value
+      - reason
+    SettingChange:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        setting:
+          type: string
+        old_value:
+          type: integer
+        new_value:
+          type: integer
+        reason:
+          type: string
+        requester:
+          $ref: '#/components/schemas/UserSummary'
+        status:
+          type: string
+          enum:
+          - pending
+          - approved
+          - rejected
+          - applied
+        created_at:
+          type: string
+          format: date-time
+        can_decide:
+          type: boolean
+        blocked_reason:
+          type:
+          - string
+          - 'null'
+      additionalProperties: false
+      required:
+      - id
+      - setting
+      - old_value
+      - new_value
+      - requester
+      - status
+      - created_at
+    TrainingModule:
+      type: object
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        topic:
+          type: string
+          enum:
+          - phishing
+          - passwords
+          - mfa
+          - incident_reporting
+        minutes:
+          type: integer
+        completed:
+          type: boolean
+        score:
+          type:
+          - integer
+          - 'null'
+      additionalProperties: false
+      required:
+      - id
+      - title
+      - topic
+      - completed
+    TrainingComplete:
+      type: object
+      properties:
+        score:
+          type: integer
+          minimum: 0
+          maximum: 100
+      additionalProperties: false
+      required:
+      - score
+    TrainingCompletion:
+      type: object
+      properties:
+        user:
+          $ref: '#/components/schemas/UserSummary'
+        modules_completed:
+          type: integer
+        modules_total:
+          type: integer
+        last_completed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      additionalProperties: false
+      required:
+      - user
+      - modules_completed
+      - modules_total
+    Overview:
+      type: object
+      properties:
+        window_hours:
+          type: integer
+        failed_logins:
+          type: integer
+        lockouts:
+          type: integer
+        open_alerts:
+          type: integer
+        critical_alerts:
+          type: integer
+        role_changes:
+          type: integer
+        audit_chain_valid:
+          type: boolean
+        last_backup_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        last_restore_test_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      additionalProperties: false
+      required:
+      - window_hours
+      - failed_logins
+      - lockouts
+      - open_alerts
+      - audit_chain_valid
+    Health:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+          - ok
+      additionalProperties: false
+      required:
+      - status
+    TaskPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Task'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Opaque; pass as ?cursor= for the next page.
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+    AttachmentPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Attachment'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Opaque; pass as ?cursor= for the next page.
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+    RoleRequestPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoleRequest'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Opaque; pass as ?cursor= for the next page.
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+    AdminUserPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminUser'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Opaque; pass as ?cursor= for the next page.
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+    AuditEventPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditEvent'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Opaque; pass as ?cursor= for the next page.
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+    AlertPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Alert'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Opaque; pass as ?cursor= for the next page.
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+    IncidentPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Incident'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Opaque; pass as ?cursor= for the next page.
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+    AccessReviewPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccessReview'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Opaque; pass as ?cursor= for the next page.
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+    AccessReviewItemPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccessReviewItem'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Opaque; pass as ?cursor= for the next page.
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+    SettingChangePage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SettingChange'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Opaque; pass as ?cursor= for the next page.
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+    TrainingModulePage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TrainingModule'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Opaque; pass as ?cursor= for the next page.
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+    TrainingCompletionPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TrainingCompletion'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Opaque; pass as ?cursor= for the next page.
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+    SessionPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Session'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Opaque; pass as ?cursor= for the next page.
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+x-permissions:
+  public: No authentication (registration, login, health, current policy).
+  account:self: Own profile, MFA, sessions, password, data export/deletion, policy acceptance.
+  tasks:own: CRUD on the caller's own tasks and attachments. Nobody can read another user's tasks.
+  training:self: Own security-awareness modules and progress.
+  incidents:report: Report suspicious activity.
+  roles:request: Request a role change for self; view/cancel own requests.
+  roles:request:behalf: Request a role change on behalf of another user (admin).
+  roles:approve: 'Approve/reject role requests. Invariant: approver is neither requester nor target.'
+  users:read: List users and account status.
+  users:contain: Disable/enable/unlock, force logout, revoke tokens (containment).
+  audit:read: Read the audit log.
+  audit:verify: Run the hash-chain integrity check.
+  audit:export: Export the audit log.
+  alerts:read: View alerts.
+  alerts:ack: Acknowledge alerts.
+  alerts:escalated: View/acknowledge alerts that have escalated to the holder (admin).
+  incidents:read: View the incident register.
+  incidents:manage: Create/update incidents and move them through the response stages.
+  overview:read: Security/system health overview.
+  reviews:read: View access-review campaigns.
+  reviews:decide: Certify or revoke assignments in an access review (not one's own).
+  settings:read: View security settings.
+  settings:request: Request a change to a security setting (lockout, timeouts, retention).
+  settings:approve: Approve/reject security-setting changes (not one's own).
+  training:report: View training completion across users.
+x-roles:
+  member:
+  - account:self
+  - tasks:own
+  - training:self
+  - incidents:report
+  - roles:request
+  admin:
+  - account:self
+  - tasks:own
+  - training:self
+  - incidents:report
+  - roles:request
+  - roles:request:behalf
+  - roles:approve
+  - users:read
+  - users:contain
+  - alerts:escalated
+  - overview:read
+  - reviews:read
+  - settings:read
+  - settings:request
+  security_officer:
+  - account:self
+  - tasks:own
+  - training:self
+  - incidents:report
+  - roles:request
+  - roles:approve
+  - users:read
+  - users:contain
+  - audit:read
+  - audit:verify
+  - audit:export
+  - alerts:read
+  - alerts:ack
+  - incidents:read
+  - incidents:manage
+  - overview:read
+  - reviews:read
+  - reviews:decide
+  - settings:read
+  - settings:approve
+  - training:report
+  auditor:
+  - account:self
+  - tasks:own
+  - training:self
+  - incidents:report
+  - roles:request
+  - users:read
+  - audit:read
+  - audit:verify
+  - audit:export
+  - alerts:read
+  - incidents:read
+  - overview:read
+  - reviews:read
+x-role-policy:
+  mfa_mandatory_roles:
+  - admin
+  - security_officer
+  - auditor
+  separation_of_duties: Approver of a role or security-setting change must not be the requester or the target. Privileged
+    role changes are approved by a security_officer; if requester or target is a security_officer, an admin approves.
+  audit_read_excludes:
+  - admin
+x-rate-limit-classes:
+  strict: 'Credential/identity endpoints: 10 req/min per IP and 5 req/min per account identifier (unknown identifiers are
+    throttled identically). 429 + Retry-After.'
+  standard: 'Authenticated endpoints: 120 req/min per user.'
+  upload: 'File upload: 10 req/min per user, 2 MB body limit.'
+  admin: 'Admin/audit endpoints: 60 req/min per user.'

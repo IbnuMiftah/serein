@@ -1,0 +1,25 @@
+# Secrets and local material: NEVER commit
+.env
+*.pem
+*.key
+*.jks
+*.keystore
+*.p12
+local.properties
+ops/tls/*
+!ops/tls/.gitkeep
+# the public dev CA certificate for debug builds is the one allowed exception:
+!android-config/debug/res/raw/dev_ca.pem
+!android/**/src/debug/res/raw/dev_ca.pem
+
+# Build output
+backend/bin/
+android/**/build/
+.gradle/
+.idea/
+*.apk
+*.aab
+
+# OS/editor
+.DS_Store
+Thumbs.db
