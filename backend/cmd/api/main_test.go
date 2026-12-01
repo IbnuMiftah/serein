@@ -119,8 +119,11 @@ func TestNewAppWiresAuditAndConfig(t *testing.T) {
 	cfg := &config.Config{Env: config.EnvDev, Addr: ":8080"}
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	app := newApp(cfg, nil, nil, nil, log)
-	if app.Config != cfg || app.Audit == nil || app.Register == nil || app.Log != log {
+	if app.Config != cfg || app.Audit == nil || app.Authz == nil || app.Register == nil || app.Login == nil || app.Sessions == nil || app.RoleRequests == nil || app.Log != log {
 		t.Fatalf("unexpected App wiring: %+v", app)
+	}
+	if app.routes() == nil || app.router == nil {
+		t.Fatal("routes() did not initialize router")
 	}
 }
 

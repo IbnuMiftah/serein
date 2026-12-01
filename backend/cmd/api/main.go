@@ -25,11 +25,16 @@ import (
 
 // App holds the wired runtime dependencies shared by HTTP handlers.
 type App struct {
-	Config   *config.Config
-	Pool     *pgxpool.Pool
-	Audit    *audit.Logger
-	Register *auth.RegisterService
-	Log      *slog.Logger
+	Config       *config.Config
+	Pool         *pgxpool.Pool
+	Audit        *audit.Logger
+	Authz        *rbac.Authorizer
+	Register     *auth.RegisterService
+	Login        *auth.LoginService
+	Sessions     *auth.SessionService
+	RoleRequests *rbac.RoleRequestService
+	Log          *slog.Logger
+	router       *rbac.Router
 }
 
 func newApp(
@@ -42,7 +47,17 @@ func newApp(
 	if log == nil {
 		log = slog.Default()
 	}
-	aud := audit.New(pool, cfg.Keys, log)
+	var (
+		audDB  audit.DB
+		authDB auth.DB
+		rbacDB rbac.DB
+	)
+	if pool != nil {
+		audDB = pool
+		authDB = pool
+		rbacDB = pool
+	}
+	aud := audit.New(audDB, cfg.Keys, log)
 	pwHasher := auth.NewPasswordHasher(auth.DefaultArgon2, 4)
 	breach := &auth.FallbackChecker{
 		Primary:  &auth.HIBPChecker{},
@@ -54,28 +69,53 @@ func newApp(
 		MaxLen: 128,
 		Breach: breach,
 	}
-	reg := auth.NewRegisterService(pool, pwHasher, policy, cfg.Hasher, captcha, mailer, aud, auth.SystemClock{}, log)
+	reg := auth.NewRegisterService(authDB, pwHasher, policy, cfg.Hasher, captcha, mailer, aud, auth.SystemClock{}, log)
+	loginSvc := auth.NewLoginService(authDB, pwHasher, cfg.Hasher, aud, auth.SystemClock{}, auth.DefaultThrottlePolicy(), log)
+	sessionSvc := auth.NewSessionService(authDB, cfg.JWT, cfg.Hasher, aud, auth.SystemClock{}, auth.DefaultSessionConfig(), log)
+	authz := rbac.NewAuthorizer(rbacDB, aud, nil, log)
+	roleReqSvc := rbac.NewRoleRequestService(rbacDB, authz, aud, sessionRevokerAdapter{sessions: sessionSvc}, rbac.SystemClock{}, log)
+
 	return &App{
-		Config:   cfg,
-		Pool:     pool,
-		Audit:    aud,
-		Register: reg,
-		Log:      log,
+		Config:       cfg,
+		Pool:         pool,
+		Audit:        aud,
+		Authz:        authz,
+		Register:     reg,
+		Login:        loginSvc,
+		Sessions:     sessionSvc,
+		RoleRequests: roleReqSvc,
+		Log:          log,
 	}
 }
 
 func (a *App) routes() http.Handler {
-	var authzDB rbac.DB
-	if a.Pool != nil {
-		authzDB = a.Pool
+	authz := a.Authz
+	if authz == nil {
+		var authzDB rbac.DB
+		if a.Pool != nil {
+			authzDB = a.Pool
+		}
+		authz = rbac.NewAuthorizer(authzDB, a.Audit, nil, a.Log)
+		a.Authz = authz
 	}
-	authz := rbac.NewAuthorizer(authzDB, a.Audit, nil, a.Log)
-	rt := rbac.NewRouter(nil, authz)
+	rt := rbac.NewRouter(a.bearerAuthenticate, authz)
+	a.router = rt
 
 	rt.MustHandleFunc("GET /healthz", []rbac.Permission{rbac.PermPublic}, a.handleHealthz)
 	rt.MustHandleFunc("POST /v1/auth/register", []rbac.Permission{rbac.PermPublic}, a.handleRegister)
 	rt.MustHandleFunc("POST /v1/auth/verify-email", []rbac.Permission{rbac.PermPublic}, a.handleVerifyEmail)
 	rt.MustHandleFunc("POST /v1/auth/resend-verification", []rbac.Permission{rbac.PermPublic}, a.handleResendVerification)
+	rt.MustHandleFunc("POST /v1/auth/login", []rbac.Permission{rbac.PermPublic}, a.handleLogin)
+	rt.MustHandleFunc("POST /v1/auth/refresh", []rbac.Permission{rbac.PermPublic}, a.handleRefresh)
+	rt.MustHandleFunc("POST /v1/auth/logout", []rbac.Permission{rbac.PermAccountSelf}, a.handleLogout)
+
+	rt.MustHandleFunc("POST /v1/role-requests", []rbac.Permission{rbac.PermRolesRequest}, a.handleCreateRoleRequest)
+	rt.MustHandleFunc("GET /v1/role-requests/mine", []rbac.Permission{rbac.PermRolesRequest}, a.handleListMyRoleRequests)
+	rt.MustHandleFunc("GET /v1/role-requests/pending", []rbac.Permission{rbac.PermRolesApprove}, a.handleListPendingRoleRequests)
+	rt.MustHandleFunc("GET /v1/role-requests/{id}", []rbac.Permission{rbac.PermRolesRequest}, a.handleGetRoleRequest)
+	rt.MustHandleFunc("POST /v1/role-requests/{id}/approve", []rbac.Permission{rbac.PermRolesApprove}, a.handleApproveRoleRequest)
+	rt.MustHandleFunc("POST /v1/role-requests/{id}/reject", []rbac.Permission{rbac.PermRolesApprove}, a.handleRejectRoleRequest)
+	rt.MustHandleFunc("POST /v1/role-requests/{id}/cancel", []rbac.Permission{rbac.PermRolesRequest}, a.handleCancelRoleRequest)
 
 	return httpx.Baseline(a.Log, rt)
 }
