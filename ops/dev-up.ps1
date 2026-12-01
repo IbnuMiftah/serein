@@ -15,6 +15,20 @@ function New-Secret {
     return ([System.BitConverter]::ToString($b) -replace '-', '').ToLowerInvariant()
 }
 
+function New-Base64Key {
+    $b = New-Object byte[] 32
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        do {
+            $rng.GetBytes($b)
+            $hasNonPrintable = ($b | Where-Object { $_ -lt 0x20 -or $_ -gt 0x7e } | Select-Object -First 1) -ne $null
+        } while (-not $hasNonPrintable)
+    } finally {
+        $rng.Dispose()
+    }
+    return [Convert]::ToBase64String($b)
+}
+
 if (-not (Test-Path $envFile)) {
     Write-Host "ops\.env missing: creating it from .env.example..."
     [System.IO.File]::WriteAllText($envFile, [System.IO.File]::ReadAllText($envExample), $utf8NoBom)
@@ -34,6 +48,37 @@ foreach ($name in @("POSTGRES_PASSWORD", "SEREIN_APP_PASSWORD")) {
     }
     if (-not $found) { $lines = $lines + ($name + "=" + (New-Secret)); $changed = $true }
 }
+
+$keyNames = @("SEREIN_KEK_K1", "SEREIN_HMAC_KEY", "SEREIN_JWT_KEY")
+$usedKeys = New-Object System.Collections.Generic.HashSet[string]
+foreach ($name in $keyNames) {
+    $pattern = '^' + [regex]::Escape($name) + '=(.*)$'
+    foreach ($line in $lines) {
+        if ($line -match $pattern -and $Matches[1].Trim() -ne "") {
+            [void]$usedKeys.Add($Matches[1].Trim())
+        }
+    }
+}
+foreach ($name in $keyNames) {
+    $pattern = '^' + [regex]::Escape($name) + '=(.*)$'
+    $found = $false
+    for ($i = 0; $i -lt $lines.Length; $i++) {
+        if ($lines[$i] -match $pattern) {
+            $found = $true
+            if ($Matches[1].Trim() -eq "") {
+                do { $val = New-Base64Key } while (-not $usedKeys.Add($val))
+                $lines[$i] = $name + "=" + $val
+                $changed = $true
+            }
+        }
+    }
+    if (-not $found) {
+        do { $val = New-Base64Key } while (-not $usedKeys.Add($val))
+        $lines = $lines + ($name + "=" + $val)
+        $changed = $true
+    }
+}
+
 if ($changed) {
     [System.IO.File]::WriteAllLines($envFile, $lines, $utf8NoBom)
     Write-Host "ops\.env updated (generated secrets are not displayed)."

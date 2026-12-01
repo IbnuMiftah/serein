@@ -1,124 +1,98 @@
 // Command api is the Serein API server.
-//
-// T0.3 spike version: only GET /healthz, plus the baseline every route will
-// inherit (correlation id, security headers, panic recovery, generic errors,
-// structured logs, server timeouts, graceful shutdown).
 package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"serein/backend/internal/audit"
+	"serein/backend/internal/config"
+	"serein/backend/internal/httpx"
 )
 
-type ctxKey int
-
-const correlationKey ctxKey = 0
-
-// apiError is the standard error envelope (see backend/openapi.yaml, "Error").
-type apiError struct {
-	Code          string `json:"code"`
-	Message       string `json:"message"`
-	CorrelationID string `json:"correlation_id"`
+// App holds the wired runtime dependencies shared by HTTP handlers.
+type App struct {
+	Config *config.Config
+	Pool   *pgxpool.Pool
+	Audit  *audit.Logger
+	Log    *slog.Logger
 }
 
-func newCorrelationID() string {
-	b := make([]byte, 12)
-	_, _ = rand.Read(b) // never returns an error in current Go; it aborts on failure
-	return hex.EncodeToString(b)
-}
-
-func correlationID(ctx context.Context) string {
-	if v, ok := ctx.Value(correlationKey).(string); ok {
-		return v
+func newApp(cfg *config.Config, pool *pgxpool.Pool, log *slog.Logger) *App {
+	if log == nil {
+		log = slog.Default()
 	}
-	return ""
+	var keys = cfg.Keys
+	return &App{
+		Config: cfg,
+		Pool:   pool,
+		Audit:  audit.New(pool, keys, log),
+		Log:    log,
+	}
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func writeError(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
-	writeJSON(w, status, apiError{Code: code, Message: msg, CorrelationID: correlationID(r.Context())})
-}
-
-// statusRecorder remembers the status code for logging.
-type statusRecorder struct {
-	http.ResponseWriter
-	status int
-}
-
-func (s *statusRecorder) WriteHeader(code int) {
-	s.status = code
-	s.ResponseWriter.WriteHeader(code)
-}
-
-// withBaseline adds: correlation id, security headers, panic recovery with a
-// generic error, and one structured access-log line (path only, never the query
-// string, so a token placed in a URL could not leak into logs).
-func withBaseline(log *slog.Logger, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		id := newCorrelationID()
-		r = r.WithContext(context.WithValue(r.Context(), correlationKey, id))
-
-		h := w.Header()
-		h.Set("X-Correlation-Id", id)
-		h.Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
-		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("X-Frame-Options", "DENY")
-		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("Cache-Control", "no-store")
-
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		defer func() {
-			if p := recover(); p != nil {
-				// Full detail goes to the internal log only, keyed by correlation id.
-				log.Error("panic", "correlation_id", id, "panic", p)
-				rec.status = http.StatusInternalServerError
-				writeError(w, r, http.StatusInternalServerError, "internal", "Something went wrong. Try again.")
-			}
-			log.Info("request", "method", r.Method, "path", r.URL.Path,
-				"status", rec.status, "ms", time.Since(start).Milliseconds(), "correlation_id", id)
-		}()
-		next.ServeHTTP(rec, r)
-	})
-}
-
-func newMux() *http.ServeMux {
+func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	// Anything else: generic envelope, never Go's default text responses.
+	// Anything else: generic JSON error envelope, never Go's default plain-text responses.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, r, http.StatusNotFound, "not_found", "Not found.")
+		httpx.WriteError(w, r, httpx.CodeNotFound)
 	})
-	return mux
+	return httpx.Baseline(a.Log, mux)
+}
+
+func openDB(ctx context.Context, databaseURL config.Secret) (*pgxpool.Pool, error) {
+	poolCfg, err := pgxpool.ParseConfig(databaseURL.Reveal())
+	if err != nil {
+		return nil, errors.New("database configuration parse failed")
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		return nil, errors.New("database pool initialization failed")
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := pool.Ping(pingCtx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("database ping failed: %w", err)
+	}
+	return pool, nil
 }
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	addr := os.Getenv("SEREIN_ADDR")
-	if addr == "" {
-		addr = ":8080"
+
+	cfg, err := config.FromEnv()
+	if err != nil {
+		// ValidationError prints variable names and problem descriptions only, never secret values.
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 
+	pool, err := openDB(context.Background(), cfg.DatabaseURL)
+	if err != nil {
+		log.Error("system_event", "event", "db_connect_failed", "err", err.Error())
+		fmt.Fprintln(os.Stderr, "database connection failed")
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	app := newApp(cfg, pool, log)
+
 	srv := &http.Server{
-		Addr:              addr,
-		Handler:           withBaseline(log, newMux()),
+		Addr:              cfg.Addr,
+		Handler:           app.routes(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -130,7 +104,7 @@ func main() {
 	defer cancel()
 
 	go func() {
-		log.Info("system_event", "event", "startup", "addr", addr)
+		log.Info("system_event", "event", "startup", "env", string(cfg.Env), "addr", cfg.Addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("system_event", "event", "listen_failed", "err", err.Error())
 			cancel()
@@ -143,7 +117,9 @@ func main() {
 	defer done()
 	if err := srv.Shutdown(ctx); err != nil {
 		log.Error("system_event", "event", "shutdown_failed", "err", err.Error())
+		pool.Close()
 		os.Exit(1)
 	}
+	pool.Close()
 	log.Info("system_event", "event", "shutdown_complete")
 }
