@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
@@ -700,13 +699,13 @@ private fun OtpInputSection() {
         modifier = Modifier
             .fillMaxWidth()
             .semantics { contentDescription = "Six digit verification code input" },
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(SereinSpacing.xs),
         verticalAlignment = Alignment.CenterVertically
     ) {
         for (i in 0 until 6) {
             Box(
                 modifier = Modifier
-                    .widthIn(min = SereinDimensions.otpCellWidth)
+                    .weight(1f)
                     .heightIn(min = SereinDimensions.otpCellHeight)
                     .background(MaterialTheme.colorScheme.card, shape = SereinShapes.small)
                     .border(
@@ -715,7 +714,7 @@ private fun OtpInputSection() {
                         shape = SereinShapes.small
                     )
                     .clickable { focusRequesters[i].requestFocus() }
-                    .padding(vertical = SereinSpacing.xs),
+                    .padding(horizontal = SereinSpacing.xs, vertical = SereinSpacing.xs),
                 contentAlignment = Alignment.Center
             ) {
                 BasicTextField(
@@ -729,11 +728,12 @@ private fun OtpInputSection() {
                     },
                     modifier = Modifier
                         .focusRequester(focusRequesters[i])
-                        .widthIn(min = SereinDimensions.otpCellWidth),
+                        .fillMaxWidth(),
                     textStyle = MaterialTheme.typography.titleMedium.copy(
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurface
                     ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true
                 )
