@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -21,6 +22,7 @@ import (
 	"serein/backend/internal/config"
 	"serein/backend/internal/httpx"
 	"serein/backend/internal/rbac"
+	"serein/backend/internal/tasks"
 )
 
 // App holds the wired runtime dependencies shared by HTTP handlers.
@@ -33,6 +35,7 @@ type App struct {
 	Login        *auth.LoginService
 	Sessions     *auth.SessionService
 	RoleRequests *rbac.RoleRequestService
+	Tasks        *tasks.Service
 	Log          *slog.Logger
 	router       *rbac.Router
 }
@@ -48,14 +51,16 @@ func newApp(
 		log = slog.Default()
 	}
 	var (
-		audDB  audit.DB
-		authDB auth.DB
-		rbacDB rbac.DB
+		audDB   audit.DB
+		authDB  auth.DB
+		rbacDB  rbac.DB
+		tasksDB tasks.DB
 	)
 	if pool != nil {
 		audDB = pool
 		authDB = pool
 		rbacDB = pool
+		tasksDB = pool
 	}
 	aud := audit.New(audDB, cfg.Keys, log)
 	pwHasher := auth.NewPasswordHasher(auth.DefaultArgon2, 4)
@@ -74,6 +79,11 @@ func newApp(
 	sessionSvc := auth.NewSessionService(authDB, cfg.JWT, cfg.Hasher, aud, auth.SystemClock{}, auth.DefaultSessionConfig(), log)
 	authz := rbac.NewAuthorizer(rbacDB, aud, nil, log)
 	roleReqSvc := rbac.NewRoleRequestService(rbacDB, authz, aud, sessionRevokerAdapter{sessions: sessionSvc}, rbac.SystemClock{}, log)
+	uploadDir := strings.TrimSpace(os.Getenv("SEREIN_UPLOAD_DIR"))
+	if uploadDir == "" {
+		uploadDir = filepath.Join(os.TempDir(), "serein-uploads")
+	}
+	taskSvc := tasks.NewService(tasksDB, aud, tasks.SystemClock{}, uploadDir, log)
 
 	return &App{
 		Config:       cfg,
@@ -84,8 +94,14 @@ func newApp(
 		Login:        loginSvc,
 		Sessions:     sessionSvc,
 		RoleRequests: roleReqSvc,
+		Tasks:        taskSvc,
 		Log:          log,
 	}
+}
+
+func isTaskAttachmentUploadPath(path string) bool {
+	parts := strings.Split(path, "/")
+	return len(parts) == 5 && parts[0] == "" && parts[1] == "v1" && parts[2] == "tasks" && parts[3] != "" && parts[4] == "attachments"
 }
 
 func (a *App) routes() http.Handler {
@@ -117,7 +133,37 @@ func (a *App) routes() http.Handler {
 	rt.MustHandleFunc("POST /v1/role-requests/{id}/reject", []rbac.Permission{rbac.PermRolesApprove}, a.handleRejectRoleRequest)
 	rt.MustHandleFunc("POST /v1/role-requests/{id}/cancel", []rbac.Permission{rbac.PermRolesRequest}, a.handleCancelRoleRequest)
 
-	return httpx.Baseline(a.Log, rt)
+	rt.MustHandleFunc("GET /v1/tasks", []rbac.Permission{rbac.PermTasksOwn}, a.handleListTasks)
+	rt.MustHandleFunc("POST /v1/tasks", []rbac.Permission{rbac.PermTasksOwn}, a.handleCreateTask)
+	rt.MustHandleFunc("GET /v1/tasks/{id}", []rbac.Permission{rbac.PermTasksOwn}, a.handleGetTask)
+	rt.MustHandleFunc("PATCH /v1/tasks/{id}", []rbac.Permission{rbac.PermTasksOwn}, a.handleUpdateTask)
+	rt.MustHandleFunc("DELETE /v1/tasks/{id}", []rbac.Permission{rbac.PermTasksOwn}, a.handleDeleteTask)
+	rt.MustHandleFunc("GET /v1/tasks/{id}/attachments", []rbac.Permission{rbac.PermTasksOwn}, a.handleListAttachments)
+	rt.MustHandleFunc("POST /v1/tasks/{id}/attachments", []rbac.Permission{rbac.PermTasksOwn}, a.handleUploadAttachment)
+	rt.MustHandleFunc("GET /v1/tasks/{id}/attachments/{attachment_id}", []rbac.Permission{rbac.PermTasksOwn}, a.handleDownloadAttachment)
+	rt.MustHandleFunc("DELETE /v1/tasks/{id}/attachments/{attachment_id}", []rbac.Permission{rbac.PermTasksOwn}, a.handleDeleteAttachment)
+
+	const maxUploadBodyBytes = tasks.MaxAttachmentBytes + (64 << 10)
+	limitByRoute := func(next http.Handler) http.Handler {
+		jsonLimit := httpx.LimitBody(httpx.DefaultMaxBodyBytes)(next)
+		uploadLimit := httpx.LimitBody(maxUploadBodyBytes)(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && isTaskAttachmentUploadPath(r.URL.Path) {
+				uploadLimit.ServeHTTP(w, r)
+				return
+			}
+			jsonLimit.ServeHTTP(w, r)
+		})
+	}
+
+	return httpx.Chain(
+		rt,
+		httpx.WithRecover(a.Log),
+		httpx.WithCorrelationID,
+		httpx.WithSecurityHeaders,
+		httpx.WithAccessLog(a.Log),
+		limitByRoute,
+	)
 }
 
 func openDB(ctx context.Context, databaseURL config.Secret) (*pgxpool.Pool, error) {
