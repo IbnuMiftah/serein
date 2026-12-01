@@ -26,7 +26,10 @@ object SereinSpacing {
 object SereinDimensions {
     val minInteractiveTouchTarget: Dp = 48.dp
     val buttonMinHeight: Dp = 48.dp
-    val textFieldHeight: Dp = 56.dp
+    val textFieldMinHeight: Dp = 56.dp
+    @Deprecated("Use textFieldMinHeight", ReplaceWith("textFieldMinHeight"))
+    val textFieldHeight: Dp
+        get() = textFieldMinHeight
     val taskRowMinHeight: Dp = 48.dp
     val taskCheckboxSize: Dp = 24.dp
     val otpCellWidth: Dp = 48.dp

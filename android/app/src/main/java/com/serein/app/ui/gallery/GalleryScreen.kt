@@ -1,25 +1,29 @@
 package com.serein.app.ui.gallery
 
+import android.content.res.Configuration
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -67,7 +71,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
@@ -78,15 +81,17 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.tooling.preview.Preview
 import com.serein.app.ui.theme.LocalSereinStatusColors
 import com.serein.app.ui.theme.SereinDimensions
 import com.serein.app.ui.theme.SereinMotion
 import com.serein.app.ui.theme.SereinShapes
 import com.serein.app.ui.theme.SereinSpacing
+import com.serein.app.ui.theme.SereinTheme
 import com.serein.app.ui.theme.card
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun GalleryScreen(
     darkTheme: Boolean,
@@ -106,14 +111,16 @@ fun GalleryScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.statusBars)
                     .padding(horizontal = SereinDimensions.screenHorizontalPadding, vertical = SereinSpacing.md),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(SereinSpacing.sm),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "Component Gallery",
                     style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
                 )
                 IconButton(
                     onClick = onToggleTheme,
@@ -132,6 +139,7 @@ fun GalleryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = SereinDimensions.screenHorizontalPadding)
                 .padding(bottom = SereinSpacing.huge),
@@ -144,13 +152,16 @@ fun GalleryScreen(
                         onClick = { },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(SereinDimensions.buttonMinHeight),
+                            .heightIn(min = SereinDimensions.buttonMinHeight),
                         shape = SereinShapes.small,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
-                        contentPadding = PaddingValues(horizontal = SereinDimensions.buttonPaddingHorizontal)
+                        contentPadding = PaddingValues(
+                            horizontal = SereinDimensions.buttonPaddingHorizontal,
+                            vertical = SereinSpacing.sm
+                        )
                     ) {
                         Text(text = "Filled Button (Primary)", style = MaterialTheme.typography.labelLarge)
                     }
@@ -159,13 +170,16 @@ fun GalleryScreen(
                         onClick = { },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(SereinDimensions.buttonMinHeight),
+                            .heightIn(min = SereinDimensions.buttonMinHeight),
                         shape = SereinShapes.small,
                         colors = ButtonDefaults.filledTonalButtonColors(
                             containerColor = MaterialTheme.colorScheme.secondaryContainer,
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                         ),
-                        contentPadding = PaddingValues(horizontal = SereinDimensions.buttonPaddingHorizontal)
+                        contentPadding = PaddingValues(
+                            horizontal = SereinDimensions.buttonPaddingHorizontal,
+                            vertical = SereinSpacing.sm
+                        )
                     ) {
                         Text(text = "Tonal Button", style = MaterialTheme.typography.labelLarge)
                     }
@@ -174,13 +188,16 @@ fun GalleryScreen(
                         onClick = { },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(SereinDimensions.buttonMinHeight),
+                            .heightIn(min = SereinDimensions.buttonMinHeight),
                         shape = SereinShapes.small,
                         border = ButtonDefaults.outlinedButtonBorder(enabled = true).copy(
                             width = SereinDimensions.borderWidthThin,
                             brush = SolidColor(MaterialTheme.colorScheme.outline)
                         ),
-                        contentPadding = PaddingValues(horizontal = SereinDimensions.buttonPaddingHorizontal)
+                        contentPadding = PaddingValues(
+                            horizontal = SereinDimensions.buttonPaddingHorizontal,
+                            vertical = SereinSpacing.sm
+                        )
                     ) {
                         Text(
                             text = "Outlined Button",
@@ -193,9 +210,12 @@ fun GalleryScreen(
                         onClick = { },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(SereinDimensions.buttonMinHeight),
+                            .heightIn(min = SereinDimensions.buttonMinHeight),
                         shape = SereinShapes.small,
-                        contentPadding = PaddingValues(horizontal = SereinDimensions.buttonPaddingHorizontal)
+                        contentPadding = PaddingValues(
+                            horizontal = SereinDimensions.buttonPaddingHorizontal,
+                            vertical = SereinSpacing.sm
+                        )
                     ) {
                         Text(
                             text = "Text Button",
@@ -208,13 +228,16 @@ fun GalleryScreen(
                         onClick = { showConfirmDialog = true },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(SereinDimensions.buttonMinHeight),
+                            .heightIn(min = SereinDimensions.buttonMinHeight),
                         shape = SereinShapes.small,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = MaterialTheme.colorScheme.onError
                         ),
-                        contentPadding = PaddingValues(horizontal = SereinDimensions.buttonPaddingHorizontal)
+                        contentPadding = PaddingValues(
+                            horizontal = SereinDimensions.buttonPaddingHorizontal,
+                            vertical = SereinSpacing.sm
+                        )
                     ) {
                         Text(text = "Destructive Action", style = MaterialTheme.typography.labelLarge)
                     }
@@ -233,11 +256,10 @@ fun GalleryScreen(
                         onValueChange = { normalText = it },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(SereinDimensions.textFieldHeight),
+                            .heightIn(min = SereinDimensions.textFieldMinHeight),
                         label = { Text("Email address", style = MaterialTheme.typography.bodyMedium) },
                         placeholder = { Text("you@example.com", style = MaterialTheme.typography.bodyLarge) },
                         shape = SereinShapes.small,
-                        singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             unfocusedBorderColor = MaterialTheme.colorScheme.outline,
                             focusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -251,10 +273,9 @@ fun GalleryScreen(
                         onValueChange = { focusedText = it },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(SereinDimensions.textFieldHeight),
+                            .heightIn(min = SereinDimensions.textFieldMinHeight),
                         label = { Text("Focused Field", style = MaterialTheme.typography.bodyMedium) },
                         shape = SereinShapes.small,
-                        singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             unfocusedBorderColor = MaterialTheme.colorScheme.primary,
                             focusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -269,7 +290,7 @@ fun GalleryScreen(
                             onValueChange = { errorText = it },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(SereinDimensions.textFieldHeight),
+                                .heightIn(min = SereinDimensions.textFieldMinHeight),
                             label = { Text("Recovery Email", style = MaterialTheme.typography.bodyMedium) },
                             isError = true,
                             trailingIcon = {
@@ -280,7 +301,6 @@ fun GalleryScreen(
                                 )
                             },
                             shape = SereinShapes.small,
-                            singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
                                 errorBorderColor = MaterialTheme.colorScheme.error,
                                 errorContainerColor = MaterialTheme.colorScheme.card
@@ -310,17 +330,19 @@ fun GalleryScreen(
             GallerySection(title = "Badges & Status Badges") {
                 val statusColors = LocalSereinStatusColors.current
                 Column(verticalArrangement = Arrangement.spacedBy(SereinSpacing.sm)) {
-                    Row(
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(SereinSpacing.sm),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(SereinSpacing.sm)
                     ) {
                         SereinBadge(text = "Default Badge", selected = false)
                         SereinBadge(text = "Selected Badge", selected = true)
                     }
 
-                    Row(
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(SereinSpacing.sm),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(SereinSpacing.sm)
                     ) {
                         StatusBadge(
                             text = "Verified",
@@ -396,9 +418,10 @@ fun GalleryScreen(
 
             // Section: Feedback & Overlays (Snackbar, Bottom Sheet, Dialog)
             GallerySection(title = "Dialogs & Feedback") {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(SereinSpacing.sm)
+                    horizontalArrangement = Arrangement.spacedBy(SereinSpacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(SereinSpacing.sm)
                 ) {
                     FilledTonalButton(
                         onClick = {
@@ -410,20 +433,24 @@ fun GalleryScreen(
                                 )
                             }
                         },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(SereinDimensions.buttonMinHeight),
-                        shape = SereinShapes.small
+                        modifier = Modifier.heightIn(min = SereinDimensions.buttonMinHeight),
+                        shape = SereinShapes.small,
+                        contentPadding = PaddingValues(
+                            horizontal = SereinDimensions.buttonPaddingHorizontal,
+                            vertical = SereinSpacing.sm
+                        )
                     ) {
                         Text(text = "Snackbar", style = MaterialTheme.typography.labelLarge)
                     }
 
                     FilledTonalButton(
                         onClick = { showSheet = true },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(SereinDimensions.buttonMinHeight),
-                        shape = SereinShapes.small
+                        modifier = Modifier.heightIn(min = SereinDimensions.buttonMinHeight),
+                        shape = SereinShapes.small,
+                        contentPadding = PaddingValues(
+                            horizontal = SereinDimensions.buttonPaddingHorizontal,
+                            vertical = SereinSpacing.sm
+                        )
                     ) {
                         Text(text = "Bottom Sheet", style = MaterialTheme.typography.labelLarge)
                     }
@@ -467,8 +494,12 @@ fun GalleryScreen(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(SereinDimensions.buttonMinHeight),
-                    shape = SereinShapes.small
+                        .heightIn(min = SereinDimensions.buttonMinHeight),
+                    shape = SereinShapes.small,
+                    contentPadding = PaddingValues(
+                        horizontal = SereinDimensions.buttonPaddingHorizontal,
+                        vertical = SereinSpacing.sm
+                    )
                 ) {
                     Text(text = "Done", style = MaterialTheme.typography.labelLarge)
                 }
@@ -499,11 +530,15 @@ fun GalleryScreen(
             confirmButton = {
                 Button(
                     onClick = { showConfirmDialog = false },
-                    modifier = Modifier.height(SereinDimensions.buttonMinHeight),
+                    modifier = Modifier.heightIn(min = SereinDimensions.buttonMinHeight),
                     shape = SereinShapes.small,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    contentPadding = PaddingValues(
+                        horizontal = SereinDimensions.buttonPaddingHorizontal,
+                        vertical = SereinSpacing.sm
                     )
                 ) {
                     Text(text = "Delete Account", style = MaterialTheme.typography.labelLarge)
@@ -512,8 +547,12 @@ fun GalleryScreen(
             dismissButton = {
                 TextButton(
                     onClick = { showConfirmDialog = false },
-                    modifier = Modifier.height(SereinDimensions.buttonMinHeight),
-                    shape = SereinShapes.small
+                    modifier = Modifier.heightIn(min = SereinDimensions.buttonMinHeight),
+                    shape = SereinShapes.small,
+                    contentPadding = PaddingValues(
+                        horizontal = SereinDimensions.buttonPaddingHorizontal,
+                        vertical = SereinSpacing.sm
+                    )
                 ) {
                     Text(text = "Cancel", style = MaterialTheme.typography.labelLarge)
                 }
@@ -551,7 +590,7 @@ private fun PasswordSection() {
 
     val score = listOf(hasMinLength, hasNotBreached, hasNotName, password.length >= 16).count { it }
     val (strengthLabel, strengthColor) = when {
-        password.isEmpty() -> "None" to MaterialTheme.colorScheme.outlineVariant
+        password.isEmpty() -> "None" to MaterialTheme.colorScheme.onSurfaceVariant
         score <= 1 -> "Weak" to MaterialTheme.colorScheme.error
         score == 2 -> "Fair" to LocalSereinStatusColors.current.warning
         score == 3 -> "Good" to MaterialTheme.colorScheme.primary
@@ -564,7 +603,7 @@ private fun PasswordSection() {
             onValueChange = { password = it },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(SereinDimensions.textFieldHeight),
+                .heightIn(min = SereinDimensions.textFieldMinHeight),
             label = { Text("Password", style = MaterialTheme.typography.bodyMedium) },
             singleLine = true,
             visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -609,7 +648,7 @@ private fun PasswordSection() {
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(SereinDimensions.passwordMeterHeight)
+                            .heightIn(min = SereinDimensions.passwordMeterHeight)
                             .background(segmentColor, shape = SereinShapes.extraSmall)
                     )
                 }
@@ -660,20 +699,22 @@ private fun OtpInputSection() {
         modifier = Modifier
             .fillMaxWidth()
             .semantics { contentDescription = "Six digit verification code input" },
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(SereinSpacing.xs),
         verticalAlignment = Alignment.CenterVertically
     ) {
         for (i in 0 until 6) {
             Box(
                 modifier = Modifier
-                    .size(width = SereinDimensions.otpCellWidth, height = SereinDimensions.otpCellHeight)
+                    .weight(1f)
+                    .heightIn(min = SereinDimensions.otpCellHeight)
                     .background(MaterialTheme.colorScheme.card, shape = SereinShapes.small)
                     .border(
                         width = if (digits[i].isNotEmpty()) SereinDimensions.borderWidthFocus else SereinDimensions.borderWidthThin,
                         color = if (digits[i].isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                         shape = SereinShapes.small
                     )
-                    .clickable { focusRequesters[i].requestFocus() },
+                    .clickable { focusRequesters[i].requestFocus() }
+                    .padding(horizontal = SereinSpacing.xs, vertical = SereinSpacing.xs),
                 contentAlignment = Alignment.Center
             ) {
                 BasicTextField(
@@ -692,6 +733,7 @@ private fun OtpInputSection() {
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurface
                     ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true
                 )
@@ -754,13 +796,14 @@ private fun TaskRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(SereinDimensions.taskRowMinHeight)
+            .heightIn(min = SereinDimensions.taskRowMinHeight)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 role = Role.Checkbox,
                 onClick = { onCheckedChange(!checked) }
-            ),
+            )
+            .padding(vertical = SereinSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(SereinSpacing.md)
     ) {
@@ -811,4 +854,57 @@ private fun TaskRow(
         }
     }
 }
+
+@Preview(
+    name = "Gallery Light 1.0x",
+    showBackground = true,
+    uiMode = Configuration.UI_MODE_NIGHT_NO,
+    fontScale = 1.0f
+)
+@Composable
+private fun GalleryLightPreview() {
+    SereinTheme(darkTheme = false) {
+        GalleryScreen(darkTheme = false, onToggleTheme = {})
+    }
+}
+
+@Preview(
+    name = "Gallery Dark 1.0x",
+    showBackground = true,
+    uiMode = Configuration.UI_MODE_NIGHT_YES,
+    fontScale = 1.0f
+)
+@Composable
+private fun GalleryDarkPreview() {
+    SereinTheme(darkTheme = true) {
+        GalleryScreen(darkTheme = true, onToggleTheme = {})
+    }
+}
+
+@Preview(
+    name = "Gallery Light 2.0x",
+    showBackground = true,
+    uiMode = Configuration.UI_MODE_NIGHT_NO,
+    fontScale = 2.0f
+)
+@Composable
+private fun GalleryLightLargeFontPreview() {
+    SereinTheme(darkTheme = false) {
+        GalleryScreen(darkTheme = false, onToggleTheme = {})
+    }
+}
+
+@Preview(
+    name = "Gallery Dark 2.0x",
+    showBackground = true,
+    uiMode = Configuration.UI_MODE_NIGHT_YES,
+    fontScale = 2.0f
+)
+@Composable
+private fun GalleryDarkLargeFontPreview() {
+    SereinTheme(darkTheme = true) {
+        GalleryScreen(darkTheme = true, onToggleTheme = {})
+    }
+}
+
 
