@@ -323,6 +323,8 @@ func TestStorageNoPlaintextTokensAndChainLength(t *testing.T) {
 		"audit_events":         `SELECT to_jsonb(t)::text FROM audit_events t`,
 		"audit_chain_head":     `SELECT to_jsonb(t)::text FROM audit_chain_head t`,
 		"audit_checkpoints":    `SELECT to_jsonb(t)::text FROM audit_checkpoints t`,
+		"mfa_totp":             `SELECT to_jsonb(t)::text FROM mfa_totp t`,
+		"mfa_backup_codes":     `SELECT to_jsonb(t)::text FROM mfa_backup_codes t`,
 	}
 
 	// Confirm our scan list covers every table in the public schema.
