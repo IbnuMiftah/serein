@@ -9,47 +9,75 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"serein/backend/internal/audit"
+	"serein/backend/internal/auth"
 	"serein/backend/internal/config"
 	"serein/backend/internal/httpx"
+	"serein/backend/internal/rbac"
 )
 
 // App holds the wired runtime dependencies shared by HTTP handlers.
 type App struct {
-	Config *config.Config
-	Pool   *pgxpool.Pool
-	Audit  *audit.Logger
-	Log    *slog.Logger
+	Config   *config.Config
+	Pool     *pgxpool.Pool
+	Audit    *audit.Logger
+	Register *auth.RegisterService
+	Log      *slog.Logger
 }
 
-func newApp(cfg *config.Config, pool *pgxpool.Pool, log *slog.Logger) *App {
+func newApp(
+	cfg *config.Config,
+	pool *pgxpool.Pool,
+	captcha auth.CaptchaVerifier,
+	mailer auth.Mailer,
+	log *slog.Logger,
+) *App {
 	if log == nil {
 		log = slog.Default()
 	}
-	var keys = cfg.Keys
+	aud := audit.New(pool, cfg.Keys, log)
+	pwHasher := auth.NewPasswordHasher(auth.DefaultArgon2, 4)
+	breach := &auth.FallbackChecker{
+		Primary:  &auth.HIBPChecker{},
+		Fallback: auth.NewOfflineChecker(),
+		Log:      log,
+	}
+	policy := &auth.PasswordPolicy{
+		MinLen: 12,
+		MaxLen: 128,
+		Breach: breach,
+	}
+	reg := auth.NewRegisterService(pool, pwHasher, policy, cfg.Hasher, captcha, mailer, aud, auth.SystemClock{}, log)
 	return &App{
-		Config: cfg,
-		Pool:   pool,
-		Audit:  audit.New(pool, keys, log),
-		Log:    log,
+		Config:   cfg,
+		Pool:     pool,
+		Audit:    aud,
+		Register: reg,
+		Log:      log,
 	}
 }
 
 func (a *App) routes() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-	})
-	// Anything else: generic JSON error envelope, never Go's default plain-text responses.
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		httpx.WriteError(w, r, httpx.CodeNotFound)
-	})
-	return httpx.Baseline(a.Log, mux)
+	var authzDB rbac.DB
+	if a.Pool != nil {
+		authzDB = a.Pool
+	}
+	authz := rbac.NewAuthorizer(authzDB, a.Audit, nil, a.Log)
+	rt := rbac.NewRouter(nil, authz)
+
+	rt.MustHandleFunc("GET /healthz", []rbac.Permission{rbac.PermPublic}, a.handleHealthz)
+	rt.MustHandleFunc("POST /v1/auth/register", []rbac.Permission{rbac.PermPublic}, a.handleRegister)
+	rt.MustHandleFunc("POST /v1/auth/verify-email", []rbac.Permission{rbac.PermPublic}, a.handleVerifyEmail)
+	rt.MustHandleFunc("POST /v1/auth/resend-verification", []rbac.Permission{rbac.PermPublic}, a.handleResendVerification)
+
+	return httpx.Baseline(a.Log, rt)
 }
 
 func openDB(ctx context.Context, databaseURL config.Secret) (*pgxpool.Pool, error) {
@@ -70,12 +98,52 @@ func openDB(ctx context.Context, databaseURL config.Secret) (*pgxpool.Pool, erro
 	return pool, nil
 }
 
+func loadMailAndCaptchaFromEnv(env config.Env, log *slog.Logger) (*auth.SMTPMailer, *auth.HCaptchaVerifier, error) {
+	smtpHost := strings.TrimSpace(os.Getenv("SMTP_HOST"))
+	if smtpHost == "" {
+		return nil, nil, errors.New("SMTP_HOST: required")
+	}
+	smtpPortRaw := strings.TrimSpace(os.Getenv("SMTP_PORT"))
+	smtpPort, err := strconv.Atoi(smtpPortRaw)
+	if err != nil || smtpPort < 1 || smtpPort > 65535 {
+		return nil, nil, errors.New("SMTP_PORT: must be a valid TCP port (1-65535)")
+	}
+	mailer, err := auth.NewSMTPMailer(auth.SMTPConfig{
+		Host: smtpHost,
+		Port: smtpPort,
+		From: os.Getenv("SMTP_FROM"),
+		Log:  log,
+	})
+	if err != nil {
+		return nil, nil, errors.New("SMTP configuration invalid")
+	}
+
+	hcaptchaSecret := strings.TrimSpace(os.Getenv("HCAPTCHA_SECRET"))
+	if hcaptchaSecret == "" {
+		return nil, nil, errors.New("HCAPTCHA_SECRET: required")
+	}
+	if env != config.EnvDev && hcaptchaSecret == auth.HCaptchaTestSecret {
+		return nil, nil, errors.New("HCAPTCHA_SECRET: test secret is not allowed outside dev")
+	}
+	captcha := auth.NewHCaptchaVerifier(auth.HCaptchaConfig{
+		Secret:          hcaptchaSecret,
+		AllowTestSecret: env == config.EnvDev,
+	})
+	return mailer, captcha, nil
+}
+
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
 	cfg, err := config.FromEnv()
 	if err != nil {
 		// ValidationError prints variable names and problem descriptions only, never secret values.
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
+	mailer, captcha, err := loadMailAndCaptchaFromEnv(cfg.Env, log)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -88,7 +156,7 @@ func main() {
 	}
 	defer pool.Close()
 
-	app := newApp(cfg, pool, log)
+	app := newApp(cfg, pool, captcha, mailer, log)
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,

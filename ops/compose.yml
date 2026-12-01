@@ -18,6 +18,9 @@ services:
       SEREIN_KEK_K1: ${SEREIN_KEK_K1:?run ops/dev-up.ps1}
       SEREIN_HMAC_KEY: ${SEREIN_HMAC_KEY:?run ops/dev-up.ps1}
       SEREIN_JWT_KEY: ${SEREIN_JWT_KEY:?run ops/dev-up.ps1}
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      HCAPTCHA_SECRET: ${HCAPTCHA_SECRET:-0x0000000000000000000000000000000000000000}
     expose:
       - "8080"            # reachable only inside the compose network
     read_only: true
