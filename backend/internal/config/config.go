@@ -33,13 +33,14 @@ const (
 var kekIDPattern = regexp.MustCompile(`^[a-z0-9]{1,32}$`)
 
 // Config is the validated, immutable configuration. Raw key bytes are not kept: they live only inside the
-// opaque KeyRing and Hasher.
+// opaque KeyRing, Hasher and JWTKeys.
 type Config struct {
 	Env         Env
 	Addr        string
 	DatabaseURL Secret
 	Keys        *crypto.KeyRing
 	Hasher      *crypto.Hasher
+	JWT         *JWTKeys
 }
 
 // Problem is one configuration error. It names the variable and what is wrong, and never contains a value.
@@ -91,12 +92,20 @@ func Load(lookup Lookup, readFile func(string) ([]byte, error)) (*Config, error)
 
 	keks := l.keks()
 	hmacKey := l.hmacKey()
+	jwtSeed := l.jwtSeed()
+	jwtPrevPubs := l.jwtPreviousPublicKeys()
 
-	// the HMAC key must be independent of every KEK
+	// Independent key domains: KEKs, the HMAC master key and the JWT seed must never reuse material.
 	for id, k := range keks {
-		if hmacKey != nil && string(hmacKey) == string(k) {
+		if hmacKey != nil && crypto.Equal(hmacKey, k) {
 			l.fail("SEREIN_HMAC_KEY", "must differ from the key-encryption key "+strings.ToUpper(id))
 		}
+		if jwtSeed != nil && crypto.Equal(jwtSeed, k) {
+			l.fail("SEREIN_JWT_KEY", "must differ from the key-encryption key "+strings.ToUpper(id))
+		}
+	}
+	if jwtSeed != nil && hmacKey != nil && crypto.Equal(jwtSeed, hmacKey) {
+		l.fail("SEREIN_JWT_KEY", "must differ from SEREIN_HMAC_KEY")
 	}
 
 	if len(l.problems) > 0 {
@@ -111,7 +120,11 @@ func Load(lookup Lookup, readFile func(string) ([]byte, error)) (*Config, error)
 	if err != nil {
 		return nil, &ValidationError{Problems: []Problem{{"SEREIN_HMAC_KEY", sanitize(err)}}}
 	}
-	c.Keys, c.Hasher = ring, hasher
+	jwtKeys, err := NewJWTKeys(jwtSeed, jwtPrevPubs...)
+	if err != nil {
+		return nil, &ValidationError{Problems: []Problem{{"SEREIN_JWT_KEY", sanitize(err)}}}
+	}
+	c.Keys, c.Hasher, c.JWT = ring, hasher, jwtKeys
 	return c, nil
 }
 
@@ -301,10 +314,10 @@ func sanitize(err error) string { return err.Error() }
 
 // String and LogValue show only non-secret facts.
 func (c *Config) String() string {
-	return fmt.Sprintf("Config{env=%s addr=%s database=%s keys=%v hasher=%v}", c.Env, c.Addr, redacted, c.Keys, c.Hasher)
+	return fmt.Sprintf("Config{env=%s addr=%s database=%s keys=%v hasher=%v jwt=%v}", c.Env, c.Addr, redacted, c.Keys, c.Hasher, c.JWT)
 }
 func (c *Config) GoString() string { return c.String() }
 func (c *Config) LogValue() slog.Value {
 	return slog.GroupValue(slog.String("env", string(c.Env)), slog.String("addr", c.Addr),
-		slog.String("database", redacted), slog.Any("keys", c.Keys))
+		slog.String("database", redacted), slog.Any("keys", c.Keys), slog.Any("jwt", c.JWT))
 }
