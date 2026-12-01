@@ -52,7 +52,7 @@ jobs:
       - name: Go test (race detector + PostgreSQL integration tests)
         env:
           SEREIN_TEST_ADMIN_URL: postgres://postgres:ci-only-throwaway-password@localhost:5432/postgres?sslmode=disable
-        run: go test -race -count=1 ./...
+        run: go test -race -count=1 -p 1 ./...
 
   android:
     name: Android (Compose)
