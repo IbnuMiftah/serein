@@ -1,8 +1,11 @@
 package config
 
 import (
+	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +36,7 @@ func goodEnv() map[string]string {
 		"SEREIN_KEK_ACTIVE":   "k1",
 		"SEREIN_KEK_K1":       b64key(32),
 		"SEREIN_HMAC_KEY":     b64key(32),
+		"SEREIN_JWT_KEY":      b64key(32),
 	}
 }
 
@@ -64,7 +68,7 @@ func TestValidConfigLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Env != EnvProd || cfg.Addr != ":8080" || cfg.Keys.ActiveID() != "k1" {
+	if cfg.Env != EnvProd || cfg.Addr != ":8080" || cfg.Keys.ActiveID() != "k1" || cfg.JWT == nil {
 		t.Fatalf("unexpected config: %v", cfg)
 	}
 	blob, err := cfg.Keys.Seal([]byte("hello"), []byte("ctx"))
@@ -77,10 +81,15 @@ func TestValidConfigLoads(t *testing.T) {
 	if d, err := cfg.Hasher.SumString("verify-code", "123456"); err != nil || len(d) != 32 {
 		t.Fatalf("hasher from config does not work: %v", err)
 	}
+	sig := cfg.JWT.Sign([]byte("token-payload"))
+	pub, ok := cfg.JWT.PublicKey(cfg.JWT.ActiveKID())
+	if !ok || !ed25519.Verify(pub, []byte("token-payload"), sig) {
+		t.Fatalf("jwt keys from config do not sign/verify")
+	}
 }
 
 func TestFailsClosedWhenARequiredVariableIsMissing(t *testing.T) {
-	for _, name := range []string{"SEREIN_ENV", "SEREIN_DATABASE_URL", "SEREIN_KEK_ACTIVE", "SEREIN_KEK_K1", "SEREIN_HMAC_KEY"} {
+	for _, name := range []string{"SEREIN_ENV", "SEREIN_DATABASE_URL", "SEREIN_KEK_ACTIVE", "SEREIN_KEK_K1", "SEREIN_HMAC_KEY", "SEREIN_JWT_KEY"} {
 		env := goodEnv()
 		delete(env, name)
 		cfg, err := load(env)
@@ -98,7 +107,7 @@ func TestFailsClosedWhenARequiredVariableIsMissing(t *testing.T) {
 }
 
 func TestEmptyValuesCountAsMissing(t *testing.T) {
-	for _, name := range []string{"SEREIN_ENV", "SEREIN_DATABASE_URL", "SEREIN_KEK_K1", "SEREIN_HMAC_KEY"} {
+	for _, name := range []string{"SEREIN_ENV", "SEREIN_DATABASE_URL", "SEREIN_KEK_K1", "SEREIN_HMAC_KEY", "SEREIN_JWT_KEY"} {
 		env := goodEnv()
 		env[name] = "   "
 		if _, err := load(env); err == nil {
@@ -122,9 +131,23 @@ func TestInvalidValuesAreRejected(t *testing.T) {
 		"kek typed passphrase": func(e map[string]string) {
 			e["SEREIN_KEK_K1"] = base64.StdEncoding.EncodeToString([]byte("correct-horse-battery-staple-123"))
 		},
-		"hmac 16 bytes":         func(e map[string]string) { e["SEREIN_HMAC_KEY"] = b64key(16) },
-		"hmac not base64":       func(e map[string]string) { e["SEREIN_HMAC_KEY"] = "%%%" },
-		"hmac equals kek":       func(e map[string]string) { e["SEREIN_HMAC_KEY"] = e["SEREIN_KEK_K1"] },
+		"hmac 16 bytes":   func(e map[string]string) { e["SEREIN_HMAC_KEY"] = b64key(16) },
+		"hmac not base64": func(e map[string]string) { e["SEREIN_HMAC_KEY"] = "%%%" },
+		"hmac equals kek": func(e map[string]string) { e["SEREIN_HMAC_KEY"] = e["SEREIN_KEK_K1"] },
+		"jwt not base64":  func(e map[string]string) { e["SEREIN_JWT_KEY"] = "not-base64!!!" },
+		"jwt 16 bytes":    func(e map[string]string) { e["SEREIN_JWT_KEY"] = b64key(16) },
+		"jwt 33 bytes":    func(e map[string]string) { e["SEREIN_JWT_KEY"] = b64key(33) },
+		"jwt 64 bytes":    func(e map[string]string) { e["SEREIN_JWT_KEY"] = b64key(64) },
+		"jwt all zero":    func(e map[string]string) { e["SEREIN_JWT_KEY"] = base64.StdEncoding.EncodeToString(make([]byte, 32)) },
+		"jwt typed passphrase": func(e map[string]string) {
+			e["SEREIN_JWT_KEY"] = base64.StdEncoding.EncodeToString([]byte("correct-horse-battery-staple-123"))
+		},
+		"jwt equals kek":        func(e map[string]string) { e["SEREIN_JWT_KEY"] = e["SEREIN_KEK_K1"] },
+		"jwt equals hmac":       func(e map[string]string) { e["SEREIN_JWT_KEY"] = e["SEREIN_HMAC_KEY"] },
+		"jwt prev not base64":   func(e map[string]string) { e["SEREIN_JWT_PREVIOUS_PUBLIC_KEYS"] = "%%%" },
+		"jwt prev wrong length": func(e map[string]string) { e["SEREIN_JWT_PREVIOUS_PUBLIC_KEYS"] = b64key(16) },
+		"jwt prev 33 bytes":     func(e map[string]string) { e["SEREIN_JWT_PREVIOUS_PUBLIC_KEYS"] = b64key(33) },
+		"jwt prev empty entry":  func(e map[string]string) { e["SEREIN_JWT_PREVIOUS_PUBLIC_KEYS"] = b64key(32) + ",," + b64key(32) },
 		"bad active id":         func(e map[string]string) { e["SEREIN_KEK_ACTIVE"] = "K 1" },
 		"active not in ids":     func(e map[string]string) { e["SEREIN_KEK_IDS"] = "k2"; e["SEREIN_KEK_K2"] = b64key(32) },
 		"duplicate ids":         func(e map[string]string) { e["SEREIN_KEK_IDS"] = "k1,k1" },
@@ -181,9 +204,10 @@ func TestAllProblemsReportedTogether(t *testing.T) {
 	delete(env, "SEREIN_ENV")
 	env["SEREIN_KEK_K1"] = b64key(16)
 	env["SEREIN_HMAC_KEY"] = "%%%"
+	env["SEREIN_JWT_KEY"] = b64key(16)
 	env["SEREIN_DATABASE_URL"] = "postgres://postgres:short@db/serein"
 	ps := problems(t, mustFail(t, env))
-	for _, v := range []string{"SEREIN_ENV", "SEREIN_KEK_K1", "SEREIN_HMAC_KEY", "SEREIN_DATABASE_URL"} {
+	for _, v := range []string{"SEREIN_ENV", "SEREIN_KEK_K1", "SEREIN_HMAC_KEY", "SEREIN_JWT_KEY", "SEREIN_DATABASE_URL"} {
 		if !mentions(ps, v) {
 			t.Errorf("problem list is missing %s: %v", v, ps)
 		}
@@ -212,6 +236,9 @@ func TestSecretsFromFiles(t *testing.T) {
 	hmac := env["SEREIN_HMAC_KEY"]
 	delete(env, "SEREIN_HMAC_KEY")
 	env["SEREIN_HMAC_KEY_FILE"] = write("hmac", hmac+"\r\n") // trailing newline is normal in secret files
+	jwtKey := env["SEREIN_JWT_KEY"]
+	delete(env, "SEREIN_JWT_KEY")
+	env["SEREIN_JWT_KEY_FILE"] = write("jwt", jwtKey+"\n")
 	if _, err := load(env); err != nil {
 		t.Fatalf("secret from file rejected: %v", err)
 	}
@@ -239,13 +266,17 @@ func TestErrorsNeverContainSecrets(t *testing.T) {
 	pw := "PLANTED-" + hex32() + "-PASSWORD"
 	kek := b64key(16) // wrong length on purpose
 	hmacBad := "PLANTED/not+base64==" + hex32()
+	jwtBad := "PLANTED/jwt+not-base64==" + hex32()
+	prevBad := "PLANTED/prev+not-base64==" + hex32()
 	env := goodEnv()
 	env["SEREIN_DATABASE_URL"] = "postgres://postgres:" + pw + "@leaky-host.internal:5432/leakydb?sslmode=disable"
 	env["SEREIN_ENV"] = "prod"
 	env["SEREIN_KEK_K1"] = kek
 	env["SEREIN_HMAC_KEY"] = hmacBad
+	env["SEREIN_JWT_KEY"] = jwtBad
+	env["SEREIN_JWT_PREVIOUS_PUBLIC_KEYS"] = prevBad
 	msg := mustFail(t, env).Error()
-	for _, secret := range []string{pw, kek, hmacBad, "leaky-host", "leakydb", "postgres:" + pw} {
+	for _, secret := range []string{pw, kek, hmacBad, jwtBad, prevBad, "leaky-host", "leakydb", "postgres:" + pw} {
 		if strings.Contains(msg, secret) {
 			t.Fatalf("error message leaks %q:\n%s", secret, msg)
 		}
@@ -254,6 +285,11 @@ func TestErrorsNeverContainSecrets(t *testing.T) {
 
 func TestSecretAndConfigNeverPrintSecrets(t *testing.T) {
 	env := goodEnv()
+	seedBytes, err := base64.StdEncoding.DecodeString(env["SEREIN_JWT_KEY"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv := ed25519.NewKeyFromSeed(seedBytes)
 	cfg, err := load(env)
 	if err != nil {
 		t.Fatal(err)
@@ -261,17 +297,27 @@ func TestSecretAndConfigNeverPrintSecrets(t *testing.T) {
 	dbURL := env["SEREIN_DATABASE_URL"]
 	dbPassword := strings.Split(strings.Split(dbURL, "@")[0], ":")[2]
 	var buf strings.Builder
-	slog.New(slog.NewJSONHandler(&buf, nil)).Info("startup", "config", cfg, "db", cfg.DatabaseURL)
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("startup", "config", cfg, "db", cfg.DatabaseURL, "jwt", cfg.JWT)
 	js, _ := json.Marshal(cfg)
 	jsSecret, _ := json.Marshal(cfg.DatabaseURL)
+	jsJWT, _ := json.Marshal(cfg.JWT)
 	outs := []string{
 		fmt.Sprintf("%v", cfg), fmt.Sprintf("%+v", cfg), fmt.Sprintf("%#v", cfg), fmt.Sprintf("%s", cfg),
 		fmt.Sprintf("%v", cfg.DatabaseURL), fmt.Sprintf("%+v", cfg.DatabaseURL), fmt.Sprintf("%#v", cfg.DatabaseURL),
 		fmt.Sprintf("%s", cfg.DatabaseURL), fmt.Sprintf("%x", cfg.DatabaseURL), fmt.Sprintf("%q", cfg.DatabaseURL),
 		fmt.Sprintf("%v", *cfg), fmt.Sprintf("%+v", *cfg),
-		string(js), string(jsSecret), buf.String(),
+		fmt.Sprintf("%v", cfg.JWT), fmt.Sprintf("%+v", cfg.JWT), fmt.Sprintf("%#v", cfg.JWT), fmt.Sprintf("%s", cfg.JWT),
+		fmt.Sprintf("%v", *cfg.JWT), fmt.Sprintf("%+v", *cfg.JWT), fmt.Sprintf("%#v", *cfg.JWT), fmt.Sprintf("%s", *cfg.JWT),
+		string(js), string(jsSecret), string(jsJWT), buf.String(),
 	}
-	needles := []string{dbURL, dbPassword, env["SEREIN_KEK_K1"], env["SEREIN_HMAC_KEY"], "serein_app:"}
+	needles := []string{
+		dbURL, dbPassword, env["SEREIN_KEK_K1"], env["SEREIN_HMAC_KEY"], env["SEREIN_JWT_KEY"], "serein_app:",
+		hex.EncodeToString(seedBytes),
+		hex.EncodeToString(priv),
+		base64.StdEncoding.EncodeToString(priv),
+		fmt.Sprintf("%v", seedBytes),
+		fmt.Sprintf("%v", []byte(priv)),
+	}
 	for _, out := range outs {
 		for _, n := range needles {
 			if strings.Contains(out, n) {
@@ -281,6 +327,9 @@ func TestSecretAndConfigNeverPrintSecrets(t *testing.T) {
 	}
 	if cfg.DatabaseURL.Reveal() != dbURL {
 		t.Fatal("Reveal must return the real value")
+	}
+	if !strings.Contains(fmt.Sprintf("%v", cfg.JWT), cfg.JWT.ActiveKID()) {
+		t.Fatalf("JWTKeys formatting should include active kid %q: %v", cfg.JWT.ActiveKID(), cfg.JWT)
 	}
 }
 
@@ -304,6 +353,48 @@ func TestKeyRotationConfiguration(t *testing.T) {
 	}
 	if got := strings.Join(cfg.Keys.IDs(), ","); got != "k1,k2" || cfg.Keys.ActiveID() != "k2" {
 		t.Fatalf("rotation config wrong: ids=%s active=%s", got, cfg.Keys.ActiveID())
+	}
+}
+
+func TestJWTKeyRotationAndKID(t *testing.T) {
+	oldPub, oldPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSum := sha256.Sum256(oldPub)
+	wantOldKID := hex.EncodeToString(oldSum[:8])
+
+	env := goodEnv()
+	env["SEREIN_JWT_PREVIOUS_PUBLIC_KEYS"] = base64.StdEncoding.EncodeToString(oldPub)
+	cfg, err := load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.JWT.ActiveKID()) != 16 {
+		t.Fatalf("expected 16-char hex active kid, got %q", cfg.JWT.ActiveKID())
+	}
+	if cfg.JWT.ActiveKID() == wantOldKID {
+		t.Fatalf("active kid unexpectedly equals old kid")
+	}
+
+	gotOldPub, ok := cfg.JWT.PublicKey(wantOldKID)
+	if !ok {
+		t.Fatalf("previous public key %q not found", wantOldKID)
+	}
+	oldSig := ed25519.Sign(oldPriv, []byte("from-old-key"))
+	if !ed25519.Verify(gotOldPub, []byte("from-old-key"), oldSig) {
+		t.Fatal("previous public key failed to verify signature from old private key")
+	}
+
+	// Mutating the returned slice must not corrupt the key set.
+	gotOldPub[0] ^= 0xff
+	gotAgain, ok := cfg.JWT.PublicKey(wantOldKID)
+	if !ok || !ed25519.Verify(gotAgain, []byte("from-old-key"), oldSig) {
+		t.Fatal("mutating returned public key corrupted JWTKeys")
+	}
+
+	if _, ok := cfg.JWT.PublicKey("0000000000000000"); ok {
+		t.Fatal("unknown kid must return false")
 	}
 }
 
@@ -340,11 +431,13 @@ func FuzzCheckDatabaseURL(f *testing.F) {
 func TestBadEncodingErrorsDoNotEchoValues(t *testing.T) {
 	kekBad := "PLANTED/kek+not-base64!!" + hex32()
 	hmacBad := "PLANTED/hmac+not-base64!!" + hex32()
+	jwtBad := "PLANTED/jwt+not-base64!!" + hex32()
 	env := goodEnv()
 	env["SEREIN_KEK_K1"] = kekBad
 	env["SEREIN_HMAC_KEY"] = hmacBad
+	env["SEREIN_JWT_KEY"] = jwtBad
 	msg := mustFail(t, env).Error()
-	for _, secret := range []string{kekBad, hmacBad, "PLANTED"} {
+	for _, secret := range []string{kekBad, hmacBad, jwtBad, "PLANTED"} {
 		if strings.Contains(msg, secret) {
 			t.Fatalf("error message leaks %q:\n%s", secret, msg)
 		}
