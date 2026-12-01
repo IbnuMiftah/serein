@@ -7,8 +7,17 @@ services:
     build:
       context: ../backend
       dockerfile: Dockerfile.dev   # prebuilt binary; see ops/dev-up.ps1
+    depends_on:
+      postgres:
+        condition: service_healthy
     environment:
+      SEREIN_ENV: dev
       SEREIN_ADDR: ":8080"
+      SEREIN_DATABASE_URL: postgres://serein_app:${SEREIN_APP_PASSWORD:?run ops/dev-up.ps1}@postgres:5432/${POSTGRES_DB:-serein}?sslmode=disable
+      SEREIN_KEK_ACTIVE: k1
+      SEREIN_KEK_K1: ${SEREIN_KEK_K1:?run ops/dev-up.ps1}
+      SEREIN_HMAC_KEY: ${SEREIN_HMAC_KEY:?run ops/dev-up.ps1}
+      SEREIN_JWT_KEY: ${SEREIN_JWT_KEY:?run ops/dev-up.ps1}
     expose:
       - "8080"            # reachable only inside the compose network
     read_only: true

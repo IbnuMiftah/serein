@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -8,10 +9,17 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"serein/backend/internal/config"
+	"serein/backend/internal/httpx"
 )
 
 func testHandler() http.Handler {
-	return withBaseline(slog.New(slog.NewJSONHandler(io.Discard, nil)), newMux())
+	app := &App{
+		Log: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	}
+	return app.routes()
 }
 
 var wantHeaders = map[string]string{
@@ -53,11 +61,11 @@ func TestUnknownRouteUsesErrorEnvelope(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("%s %s: status = %d, want 404", tc.method, tc.path, rec.Code)
 		}
-		var e apiError
+		var e httpx.Error
 		if err := json.Unmarshal(rec.Body.Bytes(), &e); err != nil {
 			t.Fatalf("%s %s: not an error envelope: %q", tc.method, tc.path, rec.Body.String())
 		}
-		if e.Code != "not_found" || e.CorrelationID == "" || e.CorrelationID != rec.Header().Get("X-Correlation-Id") {
+		if e.Code != httpx.CodeNotFound || e.CorrelationID == "" || e.CorrelationID != rec.Header().Get("X-Correlation-Id") {
 			t.Errorf("%s %s: bad envelope %+v", tc.method, tc.path, e)
 		}
 		if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
@@ -71,7 +79,7 @@ func TestPanicIsRecoveredWithoutLeakingDetail(t *testing.T) {
 		panic("secret internal detail: /var/lib/db password=hunter2")
 	})
 	rec := httptest.NewRecorder()
-	withBaseline(slog.New(slog.NewJSONHandler(io.Discard, nil)), boom).
+	httpx.Baseline(slog.New(slog.NewJSONHandler(io.Discard, nil)), boom).
 		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
 
 	if rec.Code != http.StatusInternalServerError {
@@ -83,8 +91,8 @@ func TestPanicIsRecoveredWithoutLeakingDetail(t *testing.T) {
 			t.Errorf("response leaks %q: %s", leak, body)
 		}
 	}
-	var e apiError
-	if err := json.Unmarshal(rec.Body.Bytes(), &e); err != nil || e.Code != "internal" || e.CorrelationID == "" {
+	var e httpx.Error
+	if err := json.Unmarshal(rec.Body.Bytes(), &e); err != nil || e.Code != httpx.CodeInternal || e.CorrelationID == "" {
 		t.Errorf("bad envelope: %q", body)
 	}
 }
@@ -99,5 +107,28 @@ func TestCorrelationIDsAreUnique(t *testing.T) {
 			t.Fatalf("duplicate correlation id %q", id)
 		}
 		seen[id] = true
+	}
+}
+
+func TestNewAppWiresAuditAndConfig(t *testing.T) {
+	cfg := &config.Config{Env: config.EnvDev, Addr: ":8080"}
+	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	app := newApp(cfg, nil, log)
+	if app.Config != cfg || app.Audit == nil || app.Log != log {
+		t.Fatalf("unexpected App wiring: %+v", app)
+	}
+}
+
+func TestOpenDBFailsClosedOnUnreachableHost(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	dsn := config.Secret("postgres://serein_app:superlongpassword1234567890@127.0.0.1:1/serein?sslmode=disable")
+	pool, err := openDB(ctx, dsn)
+	if err == nil {
+		pool.Close()
+		t.Fatal("expected error for unreachable database")
+	}
+	if strings.Contains(err.Error(), "superlongpassword1234567890") {
+		t.Errorf("error leaked database password: %v", err)
 	}
 }
