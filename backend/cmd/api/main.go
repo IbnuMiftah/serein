@@ -17,12 +17,15 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"serein/backend/internal/alerts"
 	"serein/backend/internal/audit"
 	"serein/backend/internal/auth"
 	"serein/backend/internal/config"
 	"serein/backend/internal/httpx"
+	"serein/backend/internal/mfa"
 	"serein/backend/internal/rbac"
 	"serein/backend/internal/tasks"
+	"serein/backend/internal/users"
 )
 
 // App holds the wired runtime dependencies shared by HTTP handlers.
@@ -36,6 +39,10 @@ type App struct {
 	Sessions     *auth.SessionService
 	RoleRequests *rbac.RoleRequestService
 	Tasks        *tasks.Service
+	MFA          *mfa.Service
+	Users        *users.Service
+	Alerts       *alerts.Service
+	pwHasher     *auth.PasswordHasher
 	Log          *slog.Logger
 	router       *rbac.Router
 }
@@ -51,16 +58,20 @@ func newApp(
 		log = slog.Default()
 	}
 	var (
-		audDB   audit.DB
-		authDB  auth.DB
-		rbacDB  rbac.DB
-		tasksDB tasks.DB
+		audDB    audit.DB
+		authDB   auth.DB
+		rbacDB   rbac.DB
+		tasksDB  tasks.DB
+		mfaDB    mfa.DB
+		alertsDB alerts.DB
 	)
 	if pool != nil {
 		audDB = pool
 		authDB = pool
 		rbacDB = pool
 		tasksDB = pool
+		mfaDB = pool
+		alertsDB = pool
 	}
 	aud := audit.New(audDB, cfg.Keys, log)
 	pwHasher := auth.NewPasswordHasher(auth.DefaultArgon2, 4)
@@ -84,6 +95,16 @@ func newApp(
 		uploadDir = filepath.Join(os.TempDir(), "serein-uploads")
 	}
 	taskSvc := tasks.NewService(tasksDB, aud, tasks.SystemClock{}, uploadDir, log)
+	mfaSvc := mfa.NewService(mfaDB, cfg.Keys, cfg.Hasher, aud, mfa.SystemClock{}, log)
+
+	var acctMailer users.AccountMailer
+	if smtpHost := strings.TrimSpace(os.Getenv("SMTP_HOST")); smtpHost != "" {
+		if smtpPort, err := strconv.Atoi(strings.TrimSpace(os.Getenv("SMTP_PORT"))); err == nil && smtpPort >= 1 && smtpPort <= 65535 {
+			acctMailer = newSMTPAccountMailer(smtpHost, smtpPort, os.Getenv("SMTP_FROM"), log)
+		}
+	}
+	usersSvc := users.NewService(authDB, pwHasher, policy, cfg.Hasher, sessionSvc, mfaSvc, captcha, acctMailer, aud, auth.SystemClock{}, log)
+	alertsSvc := alerts.NewService(alertsDB, aud, nil, alerts.SystemClock{}, log)
 
 	return &App{
 		Config:       cfg,
@@ -95,6 +116,10 @@ func newApp(
 		Sessions:     sessionSvc,
 		RoleRequests: roleReqSvc,
 		Tasks:        taskSvc,
+		MFA:          mfaSvc,
+		Users:        usersSvc,
+		Alerts:       alertsSvc,
+		pwHasher:     pwHasher,
 		Log:          log,
 	}
 }
@@ -142,6 +167,33 @@ func (a *App) routes() http.Handler {
 	rt.MustHandleFunc("POST /v1/tasks/{id}/attachments", []rbac.Permission{rbac.PermTasksOwn}, a.handleUploadAttachment)
 	rt.MustHandleFunc("GET /v1/tasks/{id}/attachments/{attachment_id}", []rbac.Permission{rbac.PermTasksOwn}, a.handleDownloadAttachment)
 	rt.MustHandleFunc("DELETE /v1/tasks/{id}/attachments/{attachment_id}", []rbac.Permission{rbac.PermTasksOwn}, a.handleDeleteAttachment)
+
+	rt.MustHandleFunc("POST /v1/auth/password/forgot", []rbac.Permission{rbac.PermPublic}, a.handleForgotPassword)
+	rt.MustHandleFunc("POST /v1/auth/password/reset", []rbac.Permission{rbac.PermPublic}, a.handleResetPassword)
+	rt.MustHandleFunc("GET /v1/me", []rbac.Permission{rbac.PermAccountSelf}, a.handleGetMe)
+	rt.MustHandleFunc("PATCH /v1/me", []rbac.Permission{rbac.PermAccountSelf}, a.handlePatchMe)
+	rt.MustHandleFunc("POST /v1/me/password", []rbac.Permission{rbac.PermAccountSelf}, a.handleChangePassword)
+	rt.MustHandleFunc("POST /v1/me/email-change", []rbac.Permission{rbac.PermAccountSelf}, a.handleStartEmailChange)
+	rt.MustHandleFunc("POST /v1/me/email-change/confirm", []rbac.Permission{rbac.PermAccountSelf}, a.handleConfirmEmailChange)
+	rt.MustHandleFunc("GET /v1/me/sessions", []rbac.Permission{rbac.PermAccountSelf}, a.handleListMySessions)
+	rt.MustHandleFunc("DELETE /v1/me/sessions/{id}", []rbac.Permission{rbac.PermAccountSelf}, a.handleDeleteMySession)
+	rt.MustHandleFunc("POST /v1/me/sessions/revoke-others", []rbac.Permission{rbac.PermAccountSelf}, a.handleRevokeOtherSessions)
+
+	rt.MustHandleFunc("POST /v1/me/mfa/enroll", []rbac.Permission{rbac.PermAccountSelf}, a.handleMFAEnroll)
+	rt.MustHandleFunc("POST /v1/me/mfa/enable", []rbac.Permission{rbac.PermAccountSelf}, a.handleMFAEnable)
+	rt.MustHandleFunc("POST /v1/me/mfa/backup-codes/regenerate", []rbac.Permission{rbac.PermAccountSelf}, a.handleMFARegenerateBackupCodes)
+	rt.MustHandleFunc("DELETE /v1/me/mfa", []rbac.Permission{rbac.PermAccountSelf}, a.handleMFADisable)
+
+	rt.MustHandleFunc("GET /v1/admin/users", []rbac.Permission{rbac.PermUsersRead}, a.handleAdminListUsers)
+	rt.MustHandleFunc("GET /v1/admin/users/{id}", []rbac.Permission{rbac.PermUsersRead}, a.handleAdminGetUser)
+	rt.MustHandleFunc("POST /v1/admin/users/{id}/disable", []rbac.Permission{rbac.PermUsersContain}, a.handleAdminDisableUser)
+	rt.MustHandleFunc("POST /v1/admin/users/{id}/enable", []rbac.Permission{rbac.PermUsersContain}, a.handleAdminEnableUser)
+	rt.MustHandleFunc("POST /v1/admin/users/{id}/unlock", []rbac.Permission{rbac.PermUsersContain}, a.handleAdminUnlockUser)
+	rt.MustHandleFunc("POST /v1/admin/users/{id}/force-logout", []rbac.Permission{rbac.PermUsersContain}, a.handleAdminForceLogout)
+
+	rt.MustHandleFunc("GET /v1/audit/events", []rbac.Permission{rbac.PermAuditRead}, a.handleAuditEvents)
+	rt.MustHandleFunc("GET /v1/audit/verify", []rbac.Permission{rbac.PermAuditVerify}, a.handleAuditVerify)
+	rt.MustHandleFunc("GET /v1/audit/export", []rbac.Permission{rbac.PermAuditExport}, a.handleAuditExport)
 
 	const maxUploadBodyBytes = tasks.MaxAttachmentBytes + (64 << 10)
 	limitByRoute := func(next http.Handler) http.Handler {
