@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  RELEASE network security policy (T0.3 / T1.9 / 1.3.4 / 4.4.1).
+  Cleartext HTTP is strictly prohibited; system CAs only; certificate pin-set placeholder
+  for production domain.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">api.serein.example</domain>
+        <pin-set expiration="2027-12-31">
+            <!-- Replace with production leaf + backup SPKI SHA-256 Base64 pins before release -->
+            <pin digest="SHA-256">AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</pin>
+            <pin digest="SHA-256">BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=</pin>
+        </pin-set>
+    </domain-config>
+</network-security-config>
