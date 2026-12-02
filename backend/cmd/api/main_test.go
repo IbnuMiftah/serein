@@ -59,7 +59,7 @@ func TestHealthzOKWithSecurityHeaders(t *testing.T) {
 
 func TestUnknownRouteUsesErrorEnvelope(t *testing.T) {
 	for _, tc := range []struct{ method, path string }{
-		{http.MethodGet, "/nope"}, {http.MethodPost, "/healthz"}, {http.MethodGet, "/v1/admin/users"},
+		{http.MethodGet, "/nope"}, {http.MethodPost, "/healthz"}, {http.MethodGet, "/v1/unknown"},
 	} {
 		rec := httptest.NewRecorder()
 		testHandler().ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
